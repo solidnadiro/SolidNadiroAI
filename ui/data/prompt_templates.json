@@ -1,0 +1,19 @@
+[
+  {"group": "Modelleme", "items": [
+    "100x60x20 blok, ortasında 16 mm delik, köşelere 3 mm radyus",
+    "M10x50 cıvata, somun ve pul",
+    "Flanş: dış çap 160, kalınlık 16, 8 adet Ø14 delik, PCD 130"
+  ]},
+  {"group": "Sac ve kaynak", "items": [
+    "2 mm U sac: 40-100-40, derinlik 200, açınım DXF",
+    "40x40 kutu profilden 1000x600x800 şase, kesim listesi"
+  ]},
+  {"group": "Teknik resim ve çıktı", "items": [
+    "Montajdaki tüm parçaların teknik resmini çıkar, tek PDF yap",
+    "Montajdaki tüm parçaları STEP olarak dışa aktar",
+    "Bu montajdaki tüm sacların DXF'ini al ve malzeme listesini Excel'e dök"
+  ]},
+  {"group": "Montaj", "items": [
+    "Küçük bir bant konveyör tasarla: parçaları araştır, ürün ağacı ve BOM çıkar, montajı kur"
+  ]}
+]

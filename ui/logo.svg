@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="SolidNadiro">
+  <!-- SolidNadiro: izometrik katı blok, üst yüzde işlenmiş cep -->
+  <polygon points="32,4 56.2,18 32,32 7.8,18" fill="#F7A54B"/>
+  <polygon points="7.8,18 32,32 32,60 7.8,46" fill="#F08A24"/>
+  <polygon points="32,32 56.2,18 56.2,46 32,60" fill="#A9560D"/>
+  <polygon points="32,12 45.8,20 32,28 18.2,20" fill="#C9721C"/>
+  <polygon points="18.2,20 32,12 32,18 18.2,26" fill="#8A4609"/>
+  <polygon points="32,12 45.8,20 45.8,26 32,18" fill="#E07E1E"/>
+</svg>

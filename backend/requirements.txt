@@ -1,0 +1,19 @@
+# torch CPU önce kurulmalı: pip install torch --index-url https://download.pytorch.org/whl/cpu
+fastapi
+uvicorn[standard]
+mcp>=2
+openai
+httpx
+chromadb
+sentence-transformers
+pywin32
+pillow
+python-multipart
+pytest
+pyinstaller
+comtypes
+openpyxl
+pypdf
+rapidocr_onnxruntime
+opencv-python
+pymupdf

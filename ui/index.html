@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SolidNadiro AI</title>
+<link rel="icon" href="mark.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <img src="logo_full.png" class="logo" alt="SolidNadiro">
+  <div class="actions">
+    <i id="st-lm" class="dot" title="LM Studio"></i>
+    <i id="st-sw" class="dot" title="SolidWorks"></i>
+    <i id="st-ws" class="dot" title="Bağlantı"></i>
+    <button id="btn-undo" class="icon" title="Son işlemi geri al">
+      <svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+    <button id="btn-settings" class="icon" title="Ayarlar">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+    <button id="btn-menu" class="icon" title="Diğer">
+      <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
+  </div>
+</header>
+
+<nav class="tabs">
+  <button class="tab on" data-tab="agent" title="AI Ajan (deneysel)">
+    <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>Ajan</span><em class="beta" title="Deneysel: sonuçları kontrol edin">Deneysel</em></button>
+  <button class="tab" data-tab="photo" title="Resimden parça (deneysel)">
+    <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg><span>Resim</span><em class="beta" title="Deneysel: sonuçları kontrol edin">Deneysel</em></button>
+  <button class="tab" data-tab="tools" title="Araçlar">
+    <svg viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></svg><span>Araçlar</span></button>
+  <button class="tab" data-tab="params" title="Parametreler">
+    <svg viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg><span>Parametre</span></button>
+  <button class="tab" data-tab="render" title="Render Stüdyosu">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18"/></svg><span>Render</span></button>
+</nav>
+
+<div id="menu" class="menu hidden">
+  <button data-act="health">Model sağlık raporu</button>
+  <button data-act="verify">Modeli görsel olarak doğrula</button>
+  <button data-act="log">İşlem kaydı</button>
+  <button data-act="clear">Sohbeti temizle</button>
+</div>
+
+<!-- ============================================================ AI Ajan -->
+<section id="view-agent" class="view">
+  <main id="drop-zone">
+    <div id="messages" class="messages">
+      <div id="welcome" class="welcome">
+        <h2>Ne yapalım?</h2>
+        <p class="muted">Yaz ya da teknik resim, STEP veya makro dosyasını buraya bırak.</p>
+        <p class="beta-note">Deneysel özellik: ajanın yaptığı modeli kontrol edin.</p>
+        <div id="templates"></div>
+      </div>
+    </div>
+    <div class="drop-hint">Bırak: görsel → parça · STEP/IGES → içe aktar · makro → çalıştır</div>
+  </main>
+  <form id="chat-form" class="composer">
+    <div id="attach-chip" class="attach hidden"><span id="attach-name"></span><button type="button" id="attach-x">×</button></div>
+    <div class="row">
+      <label class="icon" title="Görsel, STEP ya da makro ekle"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        <input type="file" id="file" accept="image/*,.step,.stp,.igs,.iges,.x_t,.x_b,.swp,.swb,.bas" hidden></label>
+      <button type="button" id="btn-deep" class="icon deep" title="Derin düşünme: karmaşık resim ve makine tasarımında daha dikkatli (daha yavaş)">
+        <svg viewBox="0 0 24 24"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg></button>
+      <button type="button" id="btn-colony" class="icon" title="Büyük montaj modu: ürün ağacını çıkarıp parçaları tek tek modeller">
+        <svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="5" rx="1"/><rect x="2" y="17" width="6" height="5" rx="1"/><rect x="16" y="17" width="6" height="5" rx="1"/><path d="M12 7v5M5 17v-3h14v3"/></svg></button>
+      <textarea id="chat-input" rows="1" placeholder="İsteğini yaz…"></textarea>
+      <button type="submit" id="btn-send" class="send" title="Gönder"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+      <button type="button" id="btn-cancel" class="send stop hidden" title="Durdur"><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1"/></svg></button>
+    </div>
+  </form>
+</section>
+
+<!-- ============================================================ Photo-to-CAD -->
+<section id="view-photo" class="view pane hidden">
+  <p class="beta-note">Deneysel özellik: oluşan parçanın ölçülerini kontrol edin.</p>
+  <label id="photo-drop" class="dropbox">
+    <input type="file" id="photo-file" accept="image/*" hidden>
+    <div id="photo-preview"><b>Teknik resim ya da el çizimi</b><span class="muted">Tıkla, sürükle-bırak ya da Ctrl+V</span></div>
+  </label>
+  <div id="photo-stage" class="hidden"></div>
+  <div id="photo-tools" class="row left hidden">
+    <label class="check" title="Görünüş kutularını taşıyın, köşeden boyutlandırın, boş yere sürükleyerek yeni kutu çizin; her kutuyu Ön, Üst, Sağ, Sol ya da İzometri diye etiketleyin">
+      <input type="checkbox" id="photo-adv"> Gelişmiş: kutuları düzenle</label>
+    <span id="photo-advtools" class="hidden">
+      <button id="photo-addh" class="ghost sm" title="Okunamayan yatay ölçüyü ekle: tıklayıp resimde yerine tıklayın">+ Yatay ölçü</button>
+      <button id="photo-addv" class="ghost sm" title="Okunamayan dikey ölçüyü ekle: tıklayıp resimde yerine tıklayın">+ Dikey ölçü</button>
+      <button id="photo-auto" class="ghost sm" title="Elle yapılan kutu ve ölçü değişikliklerini sil">Otomatiğe dön</button>
+    </span>
+  </div>
+  <details id="photo-map" class="hidden" open>
+    <summary>Ölçü eşleme <span class="muted cnt"></span></summary>
+    <p class="muted hint2">Aynı kenarı gösteren ölçülere aynı harfi verin (ör. öndeki yatay 25 ile üstteki Ø25). Kurulumdan sonra bu harfler
+      SolidWorks'te global değişken olur ve ölçüler onlara bağlanır. Gizli/ince çizgilere ait ölçüleri kapatın.</p>
+    <div class="row left">
+      <label class="check"><input type="checkbox" id="photo-usevars" checked> Global değişkenleri oluştur</label>
+      <button id="photo-refresh" class="ghost sm" title="Kutuların içini büyütüp ölçüleri yeniden okur; verdiğiniz harfler ve kapattığınız ölçüler korunur">Ölçü eşlemeyi güncelle</button>
+      <button id="photo-suggest" class="ghost sm">Öneriyi uygula</button>
+      <button id="photo-clearvars" class="ghost sm">Harfleri temizle</button>
+    </div>
+    <table class="grid pv-map"><thead><tr><th>Ölçü</th><th>Görünüş</th><th>Yön</th><th>Değişken</th><th>Kullan</th></tr></thead>
+      <tbody></tbody></table>
+  </details>
+  <label class="field">Not <span class="hint">isteğe bağlı</span>
+    <input id="photo-hint" placeholder="ör. malzeme kalınlığı 8 mm, 1. açı izdüşüm"></label>
+  <div id="photo-check" class="hidden"></div>
+  <div class="row left"><button id="photo-go" class="primary" disabled>Parçaya dönüştür</button>
+    <label class="check" title="Boolean: her görünüşün dış hattı ayrı gövde olarak tam boy uzatılır, Birleştir > Ortak ile ortak hacim alınır, sonra delikler açılır. Mevcut yöntem: profil görünüşü bölge bölge derinlik bantlarıyla uzatılır. Seçilen yöntem tek başına çalışır, öbürüne geçilmez.">Yöntem
+      <select id="photo-method">
+        <option value="boolean">Boolean (görünüş kesişimi)</option>
+        <option value="bands">Mevcut yöntem (derinlik bantları)</option>
+      </select></label>
+    <label class="check" title="Kurulan model çizimle görsel model tarafından karşılaştırılır (yaklaşık 15-30 sn ek süre)">
+      <input type="checkbox" id="photo-visual"> Görsel kontrol</label></div>
+  <p id="photo-status" class="status-line hidden"></p>
+  <div id="photo-review"></div>
+  <p class="muted foot">Resim bu bilgisayarda okunur. Okunan ölçüler önce burada gösterilir; düzeltip onayladığınızda parça kurulur ve ölçülerek kontrol edilir.</p>
+</section>
+
+<!-- ============================================================ Araçlar -->
+<section id="view-tools" class="view pane hidden">
+  <div class="xp-top"><input id="xp-search" class="search" placeholder="Araç ya da dosya ara: DXF, BOM, şase…  (Ctrl+K)">
+    <button id="xp-center-btn" class="ghost sm" title="Toplu işlem merkezi: çalışan ve geçmiş işler, raporlar, tekrar çalıştır">İşler</button></div>
+  <div id="xp-center" class="jobs center hidden"></div>
+  <div id="xp-files"></div>
+  <div id="xp-jobs" class="jobs hidden"><h4>Son işler</h4><ul id="xp-jobs-list"></ul></div>
+  <div id="batch-bar" class="batch hidden"><div class="bar"><i id="batch-fill"></i></div>
+    <span id="batch-text"></span><button id="batch-stop" class="ghost sm">İptal</button></div>
+  <div id="xp-list"></div>
+  <div id="xp-skills"></div>
+</section>
+
+<!-- ============================================================ Parametreler -->
+<section id="view-params" class="view pane hidden">
+  <div class="row between"><b id="pr-doc"></b><button id="pr-refresh" class="ghost sm">Yenile</button></div>
+  <div id="pr-body"></div>
+  <div class="row left sticky"><button id="pr-apply" class="primary">Uygula ve yeniden oluştur</button>
+    <button id="pr-newcfg" class="ghost">Yeni konfigürasyon olarak ekle</button></div>
+</section>
+
+<!-- ============================================================ Render -->
+<section id="view-render" class="view pane hidden">
+  <div id="rd-setup" class="rd-box hidden">
+    <h3>Render motoru gerekli</h3>
+    <p class="muted">Fotoğraf gerçekliğinde görüntü için ücretsiz Blender motoru bir kez indirilir. Sonra her şey bu bilgisayarda, internetsiz çalışır.</p>
+    <button id="rd-dl" class="primary">Render motorunu indir</button>
+    <div id="rd-dl-progress" class="hidden"><div class="rd-track"><div id="rd-dl-bar"></div></div><p id="rd-dl-text" class="muted"></p></div>
+  </div>
+
+  <div id="rd-main" class="hidden">
+    <div id="rd-hdri" class="rd-note hidden"><span>Daha gerçekçi ışık ve yansıma için stüdyo ışık haritaları eksik.</span><button id="rd-hdri-dl" class="ghost sm">İndir</button></div>
+    <div id="rd-result" class="rd-result hidden"><div id="rd-img-wrap" class="rd-img-wrap"><img id="rd-img" alt="Son render"></div>
+      <div class="rd-bg-row"><span class="muted">Ön izleme zemini:</span><span id="rd-bgs" class="rd-bgs"></span></div>
+      <div id="rd-batch" class="rd-gallery hidden"></div>
+      <p id="rd-result-info" class="muted"></p></div>
+    <div class="rd-go-row">
+      <button id="rd-go" class="primary">Render al</button>
+      <span id="rd-summary" class="muted"></span>
+    </div>
+    <div id="rd-progress" class="hidden"><div class="rd-track"><div id="rd-bar"></div></div><p id="rd-ptext" class="muted"></p></div>
+
+    <div class="rd-head"><h4>Malzeme ve renk</h4>
+      <span class="rd-head-btns"><button id="rd-pick-sel" class="ghost sm" title="SolidWorks'te bir parça, yüz ya da bileşen seçin, sonra basın">Seçileni getir</button><button id="rd-parts-refresh" class="ghost sm" title="SolidWorks'teki etkin modeli yeniden oku">Yenile</button></span></div>
+    <p class="muted rd-tip" id="rd-parts-hint">Parçaya tıklayın, yanında malzeme ve renk seçici açılır. Dokunmadıklarınız SolidWorks görünümüyle gelir.</p>
+    <div id="rd-parts" class="rd-parts"></div>
+
+    <div class="rd-head"><h4>Parçaya nereden bakılsın?</h4>
+      <label class="check rd-multi"><input type="checkbox" id="rd-multi"> Birden çok açı (sırayla render)</label></div>
+    <div id="rd-angles" class="rd-grid"></div>
+    <p id="rd-angle-desc" class="muted rd-desc"></p>
+
+    <h4>Lens</h4>
+    <div id="rd-lenses" class="rd-grid"></div>
+    <p id="rd-lens-desc" class="muted rd-desc"></p>
+
+    <h4>Ortam</h4>
+    <div id="rd-envs" class="rd-grid"></div>
+    <p id="rd-env-desc" class="muted rd-desc"></p>
+
+    <h4>Kalite</h4>
+    <div id="rd-quality" class="seg rd-seg"></div>
+    <p id="rd-quality-desc" class="muted rd-desc"></p>
+
+    <details class="rd-more">
+      <summary>Daha fazla seçenek</summary>
+      <div class="rd-label">Görüntü oranı</div>
+      <div id="rd-aspects" class="rd-aspects"></div>
+      <label class="check"><input type="checkbox" id="rd-transparent"> Arka planı sil (şeffaf PNG, sunum ve web için)</label>
+      <label class="check"><input type="checkbox" id="rd-dof"> Arka planı flulaştır (alan derinliği)</label>
+      <label class="check"><input type="checkbox" id="rd-floor"> Zemin ve gölge</label>
+      <label class="check"><input type="checkbox" id="rd-keep_frame"> Ekrandaki açıda SolidWorks'teki yakınlaştırmayı aynen al</label>
+      <button id="rd-reset" class="ghost sm">Varsayılanlara dön</button>
+    </details>
+
+    <h4>Önceki renderlar</h4>
+    <div id="rd-gallery" class="rd-gallery"></div>
+  </div>
+</section>
+
+<!-- ============================================================ Ayarlar -->
+<section id="settings" class="overlay hidden">
+  <div class="row between"><h3>Ayarlar</h3><button id="settings-close" class="ghost sm">Kapat</button></div>
+  <h4>Arayüz dili</h4>
+  <div class="seg" data-no-tr>
+    <input type="radio" name="ui-lang" id="lang-tr" value="tr"><label for="lang-tr">Türkçe</label>
+    <input type="radio" name="ui-lang" id="lang-en" value="en"><label for="lang-en">English</label>
+  </div>
+  <h4>Yapay zekâ kaynağı</h4>
+  <div class="seg">
+    <input type="radio" name="ai-mode" id="mode-local" value="local"><label for="mode-local">Yerel</label>
+    <input type="radio" name="ai-mode" id="mode-auto" value="auto"><label for="mode-auto">Otomatik</label>
+    <input type="radio" name="ai-mode" id="mode-cloud" value="cloud"><label for="mode-cloud">Bulut</label>
+  </div>
+  <p class="muted" id="mode-hint"></p>
+
+  <h4>Yerel modeller (LM Studio)</h4>
+  <p class="muted hidden" id="lm-none">LM Studio'da indirilmiş model bulunamadı.</p>
+  <label class="field">Sohbet ve kod <select id="sel-coder"></select></label>
+  <label class="field">Görsel okuma <select id="sel-vision"></select></label>
+  <label class="field">Büyük model <span class="hint">zor yazıdan-CAD işleri, isteğe bağlı</span><select id="sel-coder_big"></select></label>
+  <div class="row left"><button id="btn-save-models" class="primary">Kaydet</button><button id="btn-unload" class="ghost">Belleği boşalt</button></div>
+
+  <h4>Bulut modeli</h4>
+  <label class="field">Sağlayıcı <select id="cl-provider"></select></label>
+  <label class="field">API anahtarı <input id="cl-key" type="password" autocomplete="off"></label>
+  <label class="field hidden" id="cl-url-row">Adres (OpenAI uyumlu) <input id="cl-url" placeholder="https://.../v1"></label>
+  <label class="field">Hızlı model <input id="cl-fast" list="cl-models"></label>
+  <label class="field">Güçlü model <input id="cl-smart" list="cl-models"></label>
+  <label class="field">Yedek modeller <input id="cl-fallback" placeholder="ör. gemini-3.8-flash, gemini-3.6-flash, gemini-3.5-flash-lite">
+    <small class="field-help">Bir modelin kotası dolunca sıradakine geçilir (ücretsiz planda kota model başınadır). Hepsi dolarsa LM Studio açıksa yerel modelle devam edilir. "Modelleri tara" anahtarınızın gerçekten kullanabildiği modelleri bulup bu listeyi doldurur (her model için 1 istek harcar).</small></label>
+  <datalist id="cl-models"></datalist>
+  <p class="muted" id="cl-usage"></p>
+  <div class="row left"><button id="cl-save" class="primary">Kaydet</button><button id="cl-test" class="ghost">Dene</button><button id="cl-probe" class="ghost">Modelleri tara</button></div>
+</section>
+
+<div id="modal" class="modal hidden">
+  <div class="modal-body"><h3 id="modal-title"></h3><div id="modal-content"></div><div class="row" id="modal-actions"></div></div>
+</div>
+<div id="toasts"></div>
+
+<script src="js/i18n.js"></script>
+<script src="js/core.js"></script>
+<script src="js/tab_agent.js"></script>
+<script src="js/tab_colony.js"></script>
+<script src="js/tab_photo.js"></script>
+<script src="js/tab_tools.js"></script>
+<script src="js/tab_params.js"></script>
+<script src="js/tab_render.js"></script>
+<script src="js/settings.js"></script>
+<script>
+  connect(); refreshStatus(); setInterval(refreshStatus, 10000);
+  showTab(localStorage.getItem("nf.tab") || "agent");
+</script>
+</body>
+</html>
