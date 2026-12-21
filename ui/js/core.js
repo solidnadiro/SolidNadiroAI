@@ -295,3 +295,85 @@ function formValues(root) {
     if (n >= 1 && n <= TABS.length) { e.preventDefault(); showTab(TABS[n - 1]); }
   });
 })();
+
+// ---------------------------------------------------------------- canlı durum kartı (v3.0.2)
+// Her model çağrısı ("llm" olayı) ve her SolidWorks adımı ("tool" / "tool_result") süresiyle listelenir;
+// sayaç her saniye ilerler, böylece işin sürüp sürmediği her an görünür.
+const LIVE_TOOL = (n) => (typeof toolName === "function" ? toolName(n) : n);
+const fmtSec = (s) => s < 60 ? `${Math.round(s)} sn` : `${Math.floor(s / 60)} dk ${String(Math.round(s % 60)).padStart(2, "0")} sn`;
+const fmtTok = (n) => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n || 0);
+const WHERE_TR = { bulut: "bulut", antigravity: "Antigravity", yerel: "yerel (LM Studio)" };
+function makeLive() {
+  const el = document.createElement("div");
+  el.className = "live";
+  el.innerHTML = `<div class="live-head"><span class="live-dot"></span><b class="live-title">Başlıyor…</b>
+    <span class="live-time"></span></div><div class="live-sub"></div><ol class="live-steps"></ol>`;
+  const L = { el, steps: [], t0: Date.now(), timer: 0, active: true, llm: 0, tok: 0 };
+  const $t = $(".live-title", el), $s = $(".live-sub", el), $time = $(".live-time", el), $ol = $(".live-steps", el);
+  L.render = () => {
+    const now = Date.now();
+    $time.textContent = fmtSec((now - L.t0) / 1000);
+    const shown = L.steps.slice(-8), hidden = L.steps.length - shown.length;
+    $ol.innerHTML = (hidden > 0 ? `<li class="more">+${hidden} önceki adım</li>` : "") + shown.map((s) =>
+      `<li class="${s.st}"><span class="ic">${s.st === "run" ? "" : s.st === "ok" ? "✓" : "✕"}</span>` +
+      `<span class="tx">${esc(s.text)}</span><span class="dur">${fmtSec(((s.t1 || now) - s.t0) / 1000)}</span></li>`).join("");
+    const run = L.steps.findLast?.((s) => s.st === "run");
+    if (run && run.kind === "llm" && now - run.t0 > 45000 && L.active)
+      $s.textContent = "Model yanıtı bekleniyor. Büyük isteklerde bulut modelleri 1-3 dk sürebilir; iş sürüyor.";
+  };
+  L.step = (text, kind) => { const s = { text, kind, st: "run", t0: Date.now() }; L.steps.push(s); L.render(); return s; };
+  L.end = (kind, ok, text) => {
+    const s = [...L.steps].reverse().find((x) => x.kind === kind && x.st === "run");
+    if (s) { s.st = ok ? "ok" : "fail"; s.t1 = Date.now(); if (text) s.text = text; }
+    L.render();
+  };
+  L.title = (t) => { $t.textContent = t; };
+  L.sub = (t) => { $s.textContent = t; };
+  L.onLlm = (ev) => {
+    const where = WHERE_TR[ev.where] || ev.where || "";
+    const who = `${ev.role_tr || "model"} · ${where}${ev.model ? " · " + ev.model : ""}`;
+    if (ev.phase === "start") {
+      L.llm += 1;
+      L.title("Model düşünüyor…"); L.sub(who);
+      L.step(`Model çağrısı ${L.llm} (${ev.role_tr || "model"})${ev.tools ? ", araç seçiyor" : ""}`, "llm");
+    } else if (ev.phase === "end") {
+      L.tok += (ev.tokens_in || 0) + (ev.tokens_out || 0);
+      L.end("llm", true, `Model yanıt verdi · ${ev.model || where}${ev.tokens_out ? ` · ${fmtTok(ev.tokens_in)}→${fmtTok(ev.tokens_out)} token` : ""}`);
+      L.title("Yanıt işleniyor…"); L.sub(who + (L.tok ? ` · toplam ${fmtTok(L.tok)} token` : ""));
+    } else {
+      L.end("llm", false, `Model hatası: ${ev.error || "?"}`);
+    }
+  };
+  L.onTool = (ev) => { L.title("SolidWorks çalışıyor…"); L.sub(LIVE_TOOL(ev.name)); L.step("SolidWorks: " + LIVE_TOOL(ev.name), "tool"); };
+  L.onResult = (ev) => L.end("tool", !!ev.ok, ev.ok ? null : "SolidWorks: " + LIVE_TOOL(ev.name) + " başarısız: " + ((ev.result || {}).error || "hata").slice(0, 160));
+  L.onLog = (text) => {
+    const t = String(text || "").split("\n")[0].replace(/^[^\p{L}\p{N}]+/u, "").trim();
+    if (!t) return;
+    L.sub(t.slice(0, 220));
+    if (/^(🔎|🧠|🛠|📐|✅|⚠|👁|🧊|📋|🔄|📏)/u.test(text)) { L.end("log", true); L.step(t.slice(0, 140), "log"); }
+  };
+  L.finish = (ok, text) => {
+    if (!L.active) return;
+    L.active = false; clearInterval(L.timer);
+    L.steps.filter((s) => s.st === "run").forEach((s) => { s.st = ok ? "ok" : "fail"; s.t1 = Date.now(); });
+    el.classList.add(ok ? "done" : "failed");
+    L.title(text || (ok ? "Bitti" : "Durdu"));
+    L.sub(`${L.steps.length} adım · ${fmtSec((Date.now() - L.t0) / 1000)}${L.llm ? ` · ${L.llm} model çağrısı` : ""}${L.tok ? ` · ${fmtTok(L.tok)} token` : ""}`);
+    L.render();
+    $ol.classList.add("folded");
+    el.onclick = () => $ol.classList.toggle("folded");
+  };
+  L.timer = setInterval(() => L.active && L.render(), 1000);
+  L.render();
+  return L;
+}
+// Etkin kart: Resim sekmesi çalışıyorsa onunki, değilse Ajan sekmesininki
+NF.live = { agent: null, photo: null, colony: null };
+const liveNow = () => {
+  const L = NF.live, act = (x) => x && x.active ? x : null;
+  return (NF.photoActive && act(L.photo)) || act(L.agent) || act(L.colony) || act(L.photo);
+};
+NF.on("llm", (ev) => liveNow()?.active && liveNow().onLlm(ev));
+NF.on("tool", (ev) => liveNow()?.active && liveNow().onTool(ev));
+NF.on("tool_result", (ev) => !ev._restore && liveNow()?.active && liveNow().onResult(ev));
+NF.on("log", (ev) => liveNow()?.active && liveNow().onLog(ev.text));

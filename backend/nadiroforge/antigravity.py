@@ -8,6 +8,7 @@ Bu program hiçbir OAuth belirtecini okumaz, saklamaz ya da Google'ın iç uç n
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -128,12 +129,40 @@ class Unsupported(RuntimeError):
     """Bu istek Antigravity ile yapılamaz (ör. görsel girişi); çağıran yerel modele düşebilir."""
 
 
-def _text_of(content) -> str:
+def _text_of(content, images: list | None = None) -> str:
+    """Mesaj metni. Görseller (data URL) çalışma klasörüne resimN.png olarak yazılır ve metinde adıyla anılır:
+    agy kendi dosya okuyucusuyla resme bakar. images None ise görsel desteklenmez (Unsupported)."""
     if isinstance(content, list):
-        if any(isinstance(p, dict) and p.get("type") in ("image_url", "input_image") for p in content):
-            raise Unsupported("Antigravity başsız modu görsel girişi almıyor")
-        return "\n".join(str(p.get("text") or "") for p in content if isinstance(p, dict))
+        out = []
+        for p in content:
+            if not isinstance(p, dict):
+                continue
+            if p.get("type") in ("image_url", "input_image"):
+                if images is None:
+                    raise Unsupported("Antigravity: görsel için çalışma klasörü yok")
+                url = (p.get("image_url") or {}).get("url") if isinstance(p.get("image_url"), dict) else p.get("image_url")
+                images.append(str(url or ""))
+                out.append(f"[Resim {len(images)}: bu klasördeki resim{len(images)}.png dosyasına bakarak oku]")
+            else:
+                out.append(str(p.get("text") or ""))
+        return "\n".join(out)
     return str(content or "")
+
+
+def _save_images(images: list[str], wd: Path) -> int:
+    """data:image/...;base64 adreslerini resim1.png, resim2.png... olarak yazar (eskileri siler)."""
+    import base64
+    for old in wd.glob("resim*.png"):
+        with contextlib.suppress(OSError):
+            old.unlink()
+    n = 0
+    for i, url in enumerate(images, 1):
+        m = re.match(r"data:image/[\w.+-]+;base64,(.*)$", url or "", re.S)
+        if not m:
+            continue
+        (wd / f"resim{i}.png").write_bytes(base64.b64decode(m.group(1)))
+        n += 1
+    return n
 
 
 TOOL_PROTOCOL = """
@@ -147,9 +176,9 @@ Araç listesi (ad: açıklama | parametre şeması):
 """
 
 
-def _prompt(messages: list[dict], tools: list[dict] | None) -> str:
+def _prompt(messages: list[dict], tools: list[dict] | None, images: list | None = None) -> str:
     parts: list[str] = []
-    sys_txt = "\n\n".join(_text_of(m.get("content")) for m in messages if m.get("role") == "system")
+    sys_txt = "\n\n".join(_text_of(m.get("content"), images) for m in messages if m.get("role") == "system")
     if sys_txt:
         parts.append("# Talimatlar\n" + sys_txt)
     if tools:
@@ -165,7 +194,7 @@ def _prompt(messages: list[dict], tools: list[dict] | None) -> str:
         if r == "system":
             continue
         if r == "user":
-            conv.append("## Kullanıcı\n" + _text_of(m.get("content")))
+            conv.append("## Kullanıcı\n" + _text_of(m.get("content"), images))
         elif r == "assistant":
             txt = _text_of(m.get("content"))
             for c in m.get("tool_calls") or []:
@@ -187,8 +216,11 @@ def _workdir() -> Path:
 
 def chat(model: str, messages: list[dict], tools: list[dict] | None = None, max_tokens: int = 4096,
          timeout: float | None = None, **_kw) -> Any:
-    prompt = _prompt(messages, tools)
     wd = _workdir()
+    images: list[str] = []
+    prompt = _prompt(messages, tools, images)
+    if images and _save_images(images, wd) < len(images):
+        raise Unsupported("Antigravity: görsel biçimi okunamadı")
     if len(prompt) > ARG_LIMIT:
         f = wd / "istem.md"
         f.write_text(prompt, encoding="utf-8")

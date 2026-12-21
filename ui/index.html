@@ -69,6 +69,7 @@
       <button type="submit" id="btn-send" class="send" title="Gönder"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
       <button type="button" id="btn-cancel" class="send stop hidden" title="Durdur"><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1"/></svg></button>
     </div>
+    <button type="button" id="ai-src" class="ai-src" title="Hangi model çalışıyor? Değiştirmek için tıkla (Ayarlar)"></button>
   </form>
 </section>
 
@@ -106,16 +107,18 @@
     <input id="photo-hint" placeholder="ör. malzeme kalınlığı 8 mm, 1. açı izdüşüm"></label>
   <div id="photo-check" class="hidden"></div>
   <div class="row left"><button id="photo-go" class="primary" disabled>Parçaya dönüştür</button>
-    <label class="check" title="Boolean: her görünüşün dış hattı ayrı gövde olarak tam boy uzatılır, Birleştir > Ortak ile ortak hacim alınır, sonra delikler açılır. Mevcut yöntem: profil görünüşü bölge bölge derinlik bantlarıyla uzatılır. Seçilen yöntem tek başına çalışır, öbürüne geçilmez.">Yöntem
+    <label class="check" title="Model okusun: resmi Ayarlar'da seçili model (bulut ya da LM Studio) okur; senin kutuların, ölçülerin ve harflerin modele kesin bilgi olarak gider, parça SolidWorks'te özellik özellik kurulur. Kurulamazsa bilgisayardaki okuma hattına geçer. Boolean: her görünüşün dış hattı ayrı gövde olarak tam boy uzatılır, Birleştir > Ortak ile ortak hacim alınır. Derinlik bantları: profil görünüşü bölge bölge uzatılır.">Okuma
       <select id="photo-method">
+        <option value="model">Model okusun (önerilen)</option>
         <option value="boolean">Boolean (görünüş kesişimi)</option>
         <option value="bands">Mevcut yöntem (derinlik bantları)</option>
       </select></label>
     <label class="check" title="Kurulan model çizimle görsel model tarafından karşılaştırılır (yaklaşık 15-30 sn ek süre)">
       <input type="checkbox" id="photo-visual"> Görsel kontrol</label></div>
+  <p id="photo-who" class="muted hint2"></p>
   <p id="photo-status" class="status-line hidden"></p>
   <div id="photo-review"></div>
-  <p class="muted foot">Resim bu bilgisayarda okunur. Okunan ölçüler önce burada gösterilir; düzeltip onayladığınızda parça kurulur ve ölçülerek kontrol edilir.</p>
+  <p class="muted foot">Kutular, ölçüler ve harfler senin kontrolünde: "Model okusun" seçiliyse bunlar modele kesin bilgi olarak gider. Okunan ölçüler önce burada gösterilir; düzeltip onayladığında parça SolidWorks'te kurulur ve harfler global değişken olur.</p>
 </section>
 
 <!-- ============================================================ Araçlar -->

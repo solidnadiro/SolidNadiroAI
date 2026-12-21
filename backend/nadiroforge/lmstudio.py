@@ -1,6 +1,7 @@
 """LM Studio entegrasyonu: OpenAI uyumlu istemci + `lms` CLI ile 4 GB VRAM swap yöneticisi."""
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -385,7 +386,59 @@ def model_id_for(role: str) -> str:
     return VRAM.ensure(role)
 
 
+# Model çağrısı gözlemcileri: arayüzde "şu an ne yapıyor" çubuğu için {"type": "llm", ...} olayı alır.
+OBSERVERS: list = []
+ROLE_TR = {"coder": "ajan", "vision": "resim okuma", "assembly": "montaj", "research": "araştırma",
+           "coder_big": "ajan", "cad_vision": "resim okuma"}
+
+
+def _notify(ev: dict) -> None:
+    for f in list(OBSERVERS):
+        try:
+            f(ev)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _where(tier: str | None) -> tuple[str, str]:
+    """(nerede, model) tahmini: bulut ayarlıysa zincirin ilk modeli, değilse yerel model."""
+    if tier:
+        try:
+            from . import cloud
+            if cloud.available():
+                ch = cloud.chain(tier)
+                prov = (cloud._cfg().get("provider") or "bulut")
+                return ("antigravity" if prov == "antigravity" else "bulut"), (ch[0] if ch else prov)
+        except Exception:  # noqa: BLE001
+            pass
+    return "yerel", ""
+
+
 def chat(role: str, messages: list[dict], tools: list[dict] | None = None, tier: str | None = None, **kw) -> Any:
+    """Gözlemcilere başlangıç/bitiş bildirir; asıl iş _chat'te."""
+    if not OBSERVERS:
+        return _chat(role, messages, tools, tier, **kw)
+    where, model = _where(tier)
+    if where == "yerel":
+        with contextlib.suppress(Exception):
+            model = (profile(role) or {}).get("model") or ""
+    t0 = time.time()
+    _notify({"type": "llm", "phase": "start", "role": role, "role_tr": ROLE_TR.get(role, role), "where": where,
+             "model": model, "tools": bool(tools)})
+    try:
+        r = _chat(role, messages, tools, tier, **kw)
+    except Exception as e:
+        _notify({"type": "llm", "phase": "error", "role": role, "where": where, "model": model,
+                 "seconds": round(time.time() - t0, 1), "error": str(e)[:200]})
+        raise
+    u = getattr(r, "usage", None)
+    _notify({"type": "llm", "phase": "end", "role": role, "role_tr": ROLE_TR.get(role, role), "where": where,
+             "model": str(getattr(r, "model", "") or model), "seconds": round(time.time() - t0, 1),
+             "tokens_in": int(getattr(u, "prompt_tokens", 0) or 0), "tokens_out": int(getattr(u, "completion_tokens", 0) or 0)})
+    return r
+
+
+def _chat(role: str, messages: list[dict], tools: list[dict] | None = None, tier: str | None = None, **kw) -> Any:
     """tier='fast'|'smart' ve bulut ayarlıysa bulut modeline, değilse yerel LM Studio modeline gider."""
     if tier:
         from . import cloud

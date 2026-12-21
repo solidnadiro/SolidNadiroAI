@@ -29,20 +29,21 @@
         <div class="cl-opts">
           <div class="seg" id="cl-mode">
             <input type="radio" name="cl-mode" id="cl-mode-free" value="free" checked><label for="cl-mode-free">Serbest tasarım</label>
-            <input type="radio" name="cl-mode" id="cl-mode-steps" value="steps"><label for="cl-mode-steps">Adım adım</label>
+            <input type="radio" name="cl-mode" id="cl-mode-modular" value="modular"><label for="cl-mode-modular">Alt montaj alt montaj</label>
           </div>
           <label class="cl-eng">Montaj motoru <select id="cl-engine">
             <option value="cadquery">CadQuery STEP (önerilen)</option>
-            <option value="solidworks">SolidWorks (Parasolid)</option>
+            <option value="solidworks">SolidWorks (özellik ağacı)</option>
           </select></label>
         </div>
         <p class="muted" id="cl-mode-hint"></p>
         <div class="row"><input id="cl-name" placeholder="Proje adı (isteğe bağlı)">
           <button class="primary" id="cl-start">Ağacı çıkar ve başla</button>
           <button class="ghost" id="cl-demo" title="Model kullanmadan örnek projeyi kurar">Örnek proje</button></div>
-        <p class="muted cl-steps-desc hidden">Önce ürün ağacı ve ortak iskelet çıkarılır. Sonra parçalar adım adım yerleştirilir: her parça yalnız bağlandığı komşularını görür, program delik hizasını ve çakışmayı denetler, sorun varsa o parça düzeltilir. Masa, tezgâh, platform gibi çerçeveler mühendislik kurallarıyla kurulur. Standart parçalar (cıvata, pul, rulman, mil) şablondan çizilir. Yarıda kalırsa kaldığı yerden devam eder.</p>
+        <p class="muted cl-steps-desc hidden">Büyük ürünler için: model önce ürünü alt montajlara böler ve ortak ölçüleri yazar (yapı proje dosyasında durur). Sonra her alt montajı ayrı bir adımda serbestçe tasarlar; o adımda yalnız planı ve kurulmuş parçaların konumunu görür, bu yüzden bağlam kısa kalır. Her adımdan sonra bütün montaj çalıştırılıp denetlenir, o alt montaja ait çakışma ve havada parça varsa model onu düzeltir. Yarıda kalırsa kaldığı alt montajdan devam eder.</p>
         <p class="beta-note">Deneysel özellik. Yerel modelle (LM Studio) çalışmak verimsizdir; yalnız küçük projeler için uygundur. Büyük projelerde Ayarlar'dan bulut modeli seçin.</p>
       </div>
+      <div id="cl-live"></div>
       <div id="cl-body" class="cl-body"><p class="muted">Bir proje seçin ya da yeni bir tane başlatın.</p></div>`;
     $("#drop-zone").appendChild(el);
     $("#cl-close").onclick = () => toggle(false);
@@ -66,14 +67,14 @@
     };
     const HINT = {
       free: "Model ürünü kurallar içinde kendisi kurgular: parçaları, ölçüleri ve yerleşimi tek bir CadQuery programı olarak yazar. Program çakışmayı ve havada kalan parçayı denetler, sorun varsa model düzeltir. Açıksa internetten hazır parça ölçüleri araştırılır. Güçlü model ve geniş bağlam (en az 32K) önerilir.",
-      steps: "Eski yol: ürün ağacı çıkarılır, parçalar tek tek şablon ve kurallarla yerleştirilir.",
+      modular: "Serbest tasarımın alt montajlı hali: uzun, çok parçalı ürünlerde model alt montaj alt montaj ilerler, her adımda yalnız kendi alt montajını yazar.",
     };
-    const ENG = { cadquery: "Sonuç renkli tek STEP; SolidWorks'te açılabilir.", solidworks: "Sonuç ayrıca SolidWorks'te gerçek montaj olarak kurulur (her parça SLDPRT, Parasolid .x_t kopyası). SolidWorks açık olmalı." };
+    const ENG = { cadquery: "Sonuç renkli tek STEP; SolidWorks'te açılabilir.", solidworks: "Parçalar SolidWorks'te eskiz ve özelliklerle (ekstrüzyon, kesim, döndürme, radyus) kurulur, her biri CadQuery modeliyle hacimce karşılaştırılır; dişli, rulman gibi karmaşık parçalar içe aktarılır. Montaj SLDASM + Parasolid .x_t. SolidWorks açık olmalı." };
     const syncMode = () => {
       const m = $("input[name=cl-mode]:checked")?.value || "free";
       $("#cl-mode-hint").textContent = HINT[m] + " " + ENG[$("#cl-engine").value];
-      $(".cl-steps-desc").classList.toggle("hidden", m !== "steps");
-      $("#cl-start").textContent = m === "free" ? "Tasarla ve başla" : "Ağacı çıkar ve başla";
+      $(".cl-steps-desc").classList.toggle("hidden", m !== "modular");
+      $("#cl-start").textContent = m === "free" ? "Tasarla ve başla" : "Planla ve başla";
     };
     const savedMode = localStorage.getItem("nf.colony.mode"), savedEng = localStorage.getItem("nf.colony.engine");
     if (savedMode) { const r0 = $("#cl-mode-" + savedMode); if (r0) r0.checked = true; }
@@ -129,7 +130,7 @@
         ${d.meta.assembly_step ? outBox({ step: d.meta.assembly_step }) : ""}
         ${(d.meta.assembly_missing || []).length ? `<p class="muted">Montaj STEP'inde olmayan parçalar: ${esc(d.meta.assembly_missing.join(", "))}</p>` : ""}
         ${d.meta.last_error ? `<p class="bad">${esc(d.meta.last_error)}</p>` : ""}
-        ${d.meta.mode === "free" ? freeBox(d.meta) : ""}
+        ${d.meta.mode === "free" || d.meta.mode === "modular" ? freeBox(d.meta) : ""}
       </div>
       <div class="cl-tree">${rows}</div>`;
     const act = (a, body) => async () => {
@@ -150,11 +151,14 @@
     const rep = meta.free_report || {};
     const crit = rep.critical || [], warn = rep.warnings || [];
     return `<div class="cl-free">
-      <div class="muted">Serbest tasarım · motor: ${meta.engine === "solidworks" ? "SolidWorks (Parasolid)" : "CadQuery STEP"}${meta.size_mm ? " · boyut " + fmt(meta.size_mm) + " mm" : ""}</div>
+      <div class="muted">${meta.mode === "modular" ? "Alt montajlı serbest tasarım" : "Serbest tasarım"} · motor: ${meta.engine === "solidworks" ? "SolidWorks (özellik ağacı)" : "CadQuery STEP"}${meta.size_mm ? " · boyut " + fmt(meta.size_mm) + " mm" : ""}</div>
       ${crit.length ? `<details open><summary class="bad">${crit.length} kritik sorun (Devam et ile model düzeltir)</summary><ul>${crit.slice(0, 12).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details>` : (meta.assembly_step ? `<div class="ok">Denetim temiz: çakışma ve havada parça yok</div>` : "")}
       ${warn.length ? `<details><summary>${warn.length} uyarı</summary><ul>${warn.slice(0, 12).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details>` : ""}
       ${(meta.research_sources || []).length ? `<details><summary>İnternet araştırması: ${meta.research_sources.length} kaynak</summary><ul>${meta.research_sources.slice(0, 12).map((u) => `<li><code>${esc(u)}</code></li>`).join("")}</ul></details>` : ""}
       ${meta.sw_assembly ? `<div class="muted">SolidWorks montajı: <code>${esc(meta.sw_assembly)}</code>${meta.parasolid ? ` · Parasolid: <code>${esc(meta.parasolid)}</code>` : ""}</div>` : ""}
+      ${meta.sw_native ? `<details><summary>SolidWorks özellikleriyle kurulan: ${meta.sw_native.native.length} parça · içe aktarılan: ${meta.sw_native.imported.length + meta.sw_native.failed.length}</summary>
+        <ul>${meta.sw_native.native.map((x) => `<li>✓ ${esc(x)} <span class="muted">(eskiz + özellik ağacı)</span></li>`).join("")}
+        ${[...meta.sw_native.imported, ...meta.sw_native.failed].map((x) => `<li>↪ ${esc(x)} <span class="muted">(içe aktarılmış gövde)</span></li>`).join("")}</ul></details>` : ""}
     </div>`;
   }
 
@@ -165,7 +169,28 @@
     if (!d || !d.ok) return;
     ST.data = d;
     render(d);
+    const L = NF.live.colony;
+    if (L && L.active && !d.running) L.finish(!["failed"].includes(d.meta.status), STATUS_TR[d.meta.status] || "Bitti");
   }
+
+  // canlı durum: koloni günlüğü ve model çağrıları (core.js makeLive)
+  function colonyLive() {
+    let L = NF.live.colony;
+    if (!L || !L.active) {
+      L = NF.live.colony = makeLive();
+      L.title("Montaj çalışıyor…");
+      const host = $("#cl-live");
+      if (host) { host.innerHTML = ""; host.appendChild(L.el); }
+    }
+    return L;
+  }
+  NF.on("colony_log", (ev) => {
+    if (ev.project && ST.slug && ev.project !== ST.slug) return;
+    const L = colonyLive();
+    const t = String(ev.text || "").split("\n")[0].replace(/^[^\p{L}\p{N}]+/u, "").trim();
+    if (!t) return;
+    L.end("log", true); L.step(t.slice(0, 150), "log"); L.sub(t.slice(0, 220));
+  });
 
   function envBusy(on) {
     $("#cl-env-dl").disabled = on;

@@ -256,8 +256,8 @@ function photoStatus(text, kind = "") {
   s.classList.toggle("hidden", !text);
 }
 
-$("#photo-method").value = localStorage.getItem("nf.photoMethod") || "boolean";
-$("#photo-method").onchange = (e) => localStorage.setItem("nf.photoMethod", e.target.value);
+$("#photo-method").value = localStorage.getItem("nf.photoMethod3") || "model";
+$("#photo-method").onchange = (e) => localStorage.setItem("nf.photoMethod3", e.target.value);
 $("#photo-go").onclick = async () => {
   if (!photoFile || NF.busy) return;
   const fd = new FormData();
@@ -274,26 +274,23 @@ $("#photo-go").onclick = async () => {
   fd.append("overrides", JSON.stringify(ov));
   $("#photo-review").innerHTML = "";
   NF.photoActive = true;
+  NF.live.photo = makeLive();
+  NF.live.photo.title(ov.method === "model" ? "Model resmi okuyacak…" : "Resim okunuyor…");
+  $("#photo-review").appendChild(NF.live.photo.el);
   setBusy(true);
-  photoStatus("Resim okunuyor…", "run");
+  photoStatus("", "");
   const r = await api("/api/photo", { method: "POST", body: fd }).catch(failed);
-  if (!r.ok) { NF.photoActive = false; setBusy(false); photoStatus(r.error || "Gönderilemedi", "err"); }
+  if (!r.ok) { NF.live.photo.finish(false, r.error || "Gönderilemedi"); NF.photoActive = false; setBusy(false); }
 };
 
 // Ajan olayları bu sekmede de izlenir (sohbete de yazılır)
-NF.on("tool", (ev) => { if (NF.photoActive) photoStatus(toolName(ev.name) + "…", "run"); });
-NF.on("geometry", () => { if (NF.photoActive) photoStatus("Çizim okundu", "run"); });
-// kurulum turları ve düzeltmeler (ör. "Tur 1: ...", "Düzeltme: ...") durum satırında görünür
-NF.on("log", (ev) => { if (NF.photoActive && /^(🔎|🛠|✅|👁|⚠)/u.test(ev.text || "")) photoStatus(ev.text.replace(/^\S+\s*/u, ""), "run"); });
+// adımlar ve model çağrıları canlı kartta (core.js makeLive) görünür
 NF.on("approval", (ev) => {
   if (!(ev.kind === "dims" && NF.photoActive)) return;
-  photoStatus("Okunan ölçüleri kontrol edin, gerekirse düzeltin.", "");
+  photoStatus("Okunan ölçüleri kontrol et, gerekirse düzelt ve \"Modeli oluştur\"a bas.", "");
   showApproval(ev, $("#photo-review"));
 });
-NF.on("tool_result", (ev) => {
-  if (!NF.photoActive) return;
-  if (!ev.ok) photoStatus(toolName(ev.name) + ": " + ((ev.result || {}).error || "hata"), "err");
-});
+
 NF.on("assistant", (ev) => {
   if (!NF.photoActive) return;
   const d = document.createElement("div"); d.className = "msg assistant"; d.textContent = ev.text;
@@ -301,6 +298,9 @@ NF.on("assistant", (ev) => {
 });
 NF.on("done", () => {
   if (!NF.photoActive) return;
-  if (!$("#photo-review .approval .act button:not([disabled])")) { NF.photoActive = false; photoStatus("Bitti. Model SolidWorks'te.", "ok"); }
+  if (!$("#photo-review .approval .act button:not([disabled])")) {
+    NF.live.photo?.finish(true, "Bitti. Parça SolidWorks'te.");
+    NF.photoActive = false;
+  }
 });
-NF.on("error", (ev) => { if (NF.photoActive) { NF.photoActive = false; photoStatus(ev.text, "err"); } });
+NF.on("error", (ev) => { if (NF.photoActive) { NF.live.photo?.finish(false, "Hata"); NF.photoActive = false; photoStatus(ev.text, "err"); } });

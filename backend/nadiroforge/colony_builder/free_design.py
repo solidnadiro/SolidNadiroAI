@@ -148,17 +148,9 @@ def write_tree(proj: Path, meta: dict, res: dict) -> dict:
     return tree
 
 
-def design(proj: Path, prompt: str, llm: LLM, python: Path, worker: Path, log: Callable[[str], None],
-           name: str = "", rounds: int = 4, research_llm: LLM | None = None, use_research: bool = True,
-           engine: str = "cadquery", should_stop: Callable[[], bool] | None = None) -> dict:
-    """Tasarla -> çalıştır -> denetle -> düzelt döngüsü. Proje klasörüne model.py, montaj STEP'i ve rapor yazar."""
-    proj.mkdir(parents=True, exist_ok=True)
-    tree_path = proj / "project_tree.json"
-    old = T.load(tree_path) if tree_path.exists() else {}
-    meta = {**(old.get("project_meta") or {}), "name": name or (old.get("project_meta") or {}).get("name") or prompt[:40],
-            "slug": proj.name, "prompt": prompt, "mode": "free", "engine": engine, "status": "planning",
-            "created": (old.get("project_meta") or {}).get("created") or T.now()}
-    write_tree(proj, meta, {"parts": []}) if not old else T.save({**old, "project_meta": meta}, tree_path)
+def research_text(proj: Path, prompt: str, meta: dict, llm: LLM, research_llm: LLM | None, use_research: bool,
+                  log: Callable[[str], None]) -> tuple[Path, str]:
+    """İnternet araştırması (bir kez; meta'ya yazılır) ve modele verilecek katalog notu metni."""
     cots = proj / "cots_step"
     notes = meta.get("research_notes") or ""
     if use_research and not notes:
@@ -180,6 +172,21 @@ def design(proj: Path, prompt: str, llm: LLM, python: Path, worker: Path, log: C
         rtxt += "\n# İnternet araştırması (katalog notu, kaynaklı)\n" + notes[:6000]
     if steps:
         rtxt += "\n# İndirilen hazır STEP'ler (nf.hazir_parca ile kullanılabilir)\n" + "\n".join(f"- {s}" for s in steps)
+    return cots, rtxt
+
+
+def design(proj: Path, prompt: str, llm: LLM, python: Path, worker: Path, log: Callable[[str], None],
+           name: str = "", rounds: int = 4, research_llm: LLM | None = None, use_research: bool = True,
+           engine: str = "cadquery", should_stop: Callable[[], bool] | None = None) -> dict:
+    """Tasarla -> çalıştır -> denetle -> düzelt döngüsü. Proje klasörüne model.py, montaj STEP'i ve rapor yazar."""
+    proj.mkdir(parents=True, exist_ok=True)
+    tree_path = proj / "project_tree.json"
+    old = T.load(tree_path) if tree_path.exists() else {}
+    meta = {**(old.get("project_meta") or {}), "name": name or (old.get("project_meta") or {}).get("name") or prompt[:40],
+            "slug": proj.name, "prompt": prompt, "mode": "free", "engine": engine, "status": "planning",
+            "created": (old.get("project_meta") or {}).get("created") or T.now()}
+    write_tree(proj, meta, {"parts": []}) if not old else T.save({**old, "project_meta": meta}, tree_path)
+    cots, rtxt = research_text(proj, prompt, meta, llm, research_llm, use_research, log)
     code_path = proj / "model.py"
     meta["status"] = "building"
     T.save({**T.load(tree_path), "project_meta": meta}, tree_path)

@@ -1,5 +1,5 @@
 // AI Ajan sekmesi: sohbet, canlı plan listesi, hızlı komut şablonları, onay kartları
-let lastRequest = "", attached = null, progress = null, planBox = null;
+let lastRequest = "", attached = null, planBox = null;
 
 const TOOL_TR = {
   create_box: "blok", create_cylinder: "silindir", add_hole: "delik", add_hole_pattern: "delik deseni",
@@ -20,21 +20,32 @@ function addMsg(cls, text, html) {
   d.className = "msg " + cls;
   if (html) d.innerHTML = html; else d.textContent = text;
   $("#messages").appendChild(d);
-  if (progress && d !== progress) $("#messages").appendChild(progress);
+  const lv = NF.live.agent;  // çalışırken canlı kart hep en altta kalır
+  if (lv && lv.active && d !== lv.el) $("#messages").appendChild(lv.el);
   $("#messages").scrollTop = 1e9;
   return d;
 }
 function setProgress(text) {
-  if (!NF.busy) return;
-  if (!progress) progress = addMsg("progress", "");
-  progress.textContent = text;
+  if (!NF.busy || NF.photoActive) return;
+  if (!NF.live.agent || !NF.live.agent.active) startLive();
+  NF.live.agent.sub(text);
   $("#messages").scrollTop = 1e9;
 }
-function setBusy(v) {
+function startLive() {
+  NF.live.agent?.finish(true);
+  const L = makeLive();
+  NF.live.agent = L;
+  $("#welcome")?.remove();
+  $("#messages").appendChild(L.el);
+  $("#messages").scrollTop = 1e9;
+  return L;
+}
+function setBusy(v, ok = true) {
   NF.busy = v;
   $("#btn-send").classList.toggle("hidden", v);
   $("#btn-cancel").classList.toggle("hidden", !v);
-  if (!v && progress) { progress.remove(); progress = null; }
+  if (v && !NF.photoActive && !(NF.live.agent && NF.live.agent.active)) startLive();
+  if (!v && NF.live.agent?.active) NF.live.agent.finish(ok);
 }
 
 // ---------------------------------------------------------------- olaylar
@@ -59,7 +70,7 @@ function md(text) {
     .replace(/^(\s*)[-*]\s+/gm, "$1• ");
 }
 NF.on("assistant", (ev) => addMsg("assistant", "", md(ev.text)));
-NF.on("tool", (ev) => { NF.log("→ " + ev.name + " " + JSON.stringify(ev.args)); setProgress(toolName(ev.name) + "…"); });
+NF.on("tool", (ev) => { NF.log("→ " + ev.name + " " + JSON.stringify(ev.args)); });
 NF.on("tool_result", (ev) => {
   const r = ev.result || {};
   if (!ev._restore) NF.log((ev.ok ? "✓ " : "✗ ") + ev.name + " " + JSON.stringify(r).slice(0, 400));
@@ -79,11 +90,9 @@ NF.on("pending_code", (ev) => showCodeApproval(ev.code, ev.language));
 NF.on("approval", (ev) => { if (!(ev.kind === "dims" && NF.photoActive)) showApproval(ev, $("#messages")); });
 NF.on("screenshot", (ev) => addMsg("sys", "", `<img src="data:image/png;base64,${ev.png_base64}">`));
 NF.on("geometry", (ev) => { NF.log("görsel okuma: " + JSON.stringify(ev.json).slice(0, 2000)); setProgress("Çizim okundu, parça kuruluyor…"); });
-NF.on("log", (ev) => {
-  NF.log(ev.text);
-  if (/modeli yükleniyor|Bellek|VRAM/.test(ev.text)) setProgress(ev.text.replace(/^\W+/, "").split("\n")[0]);
-});
-NF.on("error", (ev) => { addMsg("err", ev.text); NF.log("HATA: " + ev.text); setBusy(false); });
+NF.on("log", (ev) => { NF.log(ev.text); });
+NF.on("llm", (ev) => NF.log(`model ${ev.phase}: ${ev.role} ${ev.where} ${ev.model || ""}${ev.seconds != null ? " " + ev.seconds + " sn" : ""}`));
+NF.on("error", (ev) => { addMsg("err", ev.text); NF.log("HATA: " + ev.text); setBusy(false, false); });
 NF.on("done", () => setBusy(false));
 NF.on("status", (ev) => {
   const s = ev.status;
@@ -146,7 +155,7 @@ async function sendChat(text) {
     addMsg("user", text);
     r = await post("/api/chat", { message: text }).catch(failed);
   }
-  if (!r.ok) { addMsg("err", r.error || "Gönderilemedi"); setBusy(false); }
+  if (!r.ok) { addMsg("err", r.error || "Gönderilemedi"); setBusy(false, false); }
   else setProgress("Çalışıyor…");
 }
 $("#chat-form").onsubmit = (e) => {
@@ -217,7 +226,13 @@ function showApproval(ev, container) {
     $$("button", card).forEach((b) => b.disabled = true);
     post("/api/approval/" + id, { approve, payload }).then((r) => {
       $(".act", card).innerHTML = r.ok ? (approve ? "Çalışıyor…" : "İptal edildi") : esc(r.error || "hata");
-      if (approve && r.ok) { setBusy(true); setProgress("Onaylanan işlem çalışıyor…"); }
+      if (approve && r.ok) {
+        if (container !== $("#messages")) {  // Resim sekmesi: kurulum için yeni canlı kart
+          NF.live.photo = makeLive(); NF.live.photo.title("SolidWorks'te kuruluyor…");
+          container.appendChild(NF.live.photo.el);
+        }
+        setBusy(true); setProgress("Onaylanan işlem çalışıyor…");
+      }
     });
   };
   bOk.onclick = () => {
@@ -227,6 +242,7 @@ function showApproval(ev, container) {
     resolve(true, payload);
   };
   bNo.onclick = () => resolve(false);
+  (container === $("#messages") ? NF.live.agent : NF.live.photo)?.finish(true, "Onayını bekliyor");
   setBusy(false);
   return card;
 }
@@ -265,5 +281,30 @@ $("#menu").onclick = async (e) => {
   }
 };
 
+// ---------------------------------------------------------------- hangi model çalışıyor
+async function loadSource() {
+  const r = await api("/api/ai_source").catch(() => null);
+  const b = $("#ai-src");
+  if (!r || !r.ok || !b) return;
+  const short = (m) => String(m || "").split("/").pop();
+  const cloudName = r.provider === "antigravity" ? "Antigravity" : (r.provider_name || "bulut").split(" (")[0];
+  let t;
+  if (r.mode === "local" || !r.available) t = `Yerel: ${short(r.local.coder) || "LM Studio"}`;
+  else if (r.mode === "cloud") t = `${cloudName}: ${short(r.fast)} · zor işler ${short(r.smart)}`;
+  else t = `Otomatik: basit işler yerel (${short(r.local.coder) || "LM Studio"}), zor işler ${cloudName} (${short(r.smart)})`;
+  b.textContent = "Model · " + t;
+  // Resim sekmesi: resmi hangi model okuyacak (Antigravity resim almaz, o zaman yerel görsel model)
+  const w = $("#photo-who");
+  if (w) {
+    const cloudReads = r.available && r.mode !== "local";
+    w.textContent = "Resmi okuyacak model: " + (cloudReads ? `${cloudName} · ${short(r.smart)}` : `yerel · ${short(r.local.vision) || "LM Studio görsel model"}`);
+  }
+}
+$("#ai-src").onclick = () => $("#btn-settings")?.click();
+setInterval(loadSource, 30000);
+NF.on("ws_open", loadSource);
+NF.on("done", loadSource);
+
 loadTemplates();
 loadDeep();
+loadSource();

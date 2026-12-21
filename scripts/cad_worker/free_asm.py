@@ -144,11 +144,13 @@ try:
         rec = {"ad": ad, "dosya_adi": fn, "step": str(step), "renk": list(p["renk"]), "malzeme": p["malzeme"],
                "kategori": p["kategori"], "not": p.get("not", ""), "gecerli": valid, "hacim_mm3": round(vol, 2),
                "kutu_mm": [round(bb.xlen, 2), round(bb.ylen, 2), round(bb.zlen, 2)],
-               "konumlar": [euler(L) for L in p["konumlar"]]}
+               "konumlar": [euler(L) for L in p["konumlar"]], "dunya_kutulari": []}
         parts.append(rec)
         for k, L in enumerate(p["konumlar"]):
             w = shp.moved(L)
             inst.append({"ad": ad, "i": k, "shape": w, "bb": w.BoundingBox(), "vol": vol, "kat": p["kategori"]})
+            wb = inst[-1]["bb"]
+            rec["dunya_kutulari"].append([round(v, 1) for v in (wb.xmin, wb.ymin, wb.zmin, wb.xmax, wb.ymax, wb.zmax)])
 
     # ---- çakışma: kutular kesişen çiftlerde gerçek ortak hacim
     def overlap(a, b):

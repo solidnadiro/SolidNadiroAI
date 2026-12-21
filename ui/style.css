@@ -498,3 +498,26 @@ label.chk .field-help { flex-basis: 100%; margin-top: 0; }
 /* Ayarlar paneli uzayınca öğeler ezilmesin (flex sütunda küçülme kapalı) */
 .overlay > * { flex-shrink: 0; }
 .cl-opts .seg label { white-space: nowrap; padding: 6px 12px; }
+
+/* Canlı durum kartı (v3.0.2) */
+.live { border: 1px solid var(--line2); border-radius: var(--r); background: var(--panel); padding: 8px 10px; font-size: 12.5px; }
+.live-head { display: flex; align-items: center; gap: 8px; }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s infinite; flex: none; }
+.live.done .live-dot { background: var(--ok); animation: none; } .live.failed .live-dot { background: var(--err); animation: none; }
+.live-title { flex: 1; font-size: 13px; }
+.live-time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.live-sub { color: var(--muted); margin: 2px 0 4px 16px; min-height: 1em; word-break: break-word; }
+.live-steps { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.live-steps.folded { display: none; }
+.live.done, .live.failed { cursor: pointer; }
+.live-steps li { display: flex; gap: 6px; align-items: baseline; color: var(--muted); }
+.live-steps li .ic { width: 14px; flex: none; text-align: center; }
+.live-steps li .tx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-steps li .dur { font-variant-numeric: tabular-nums; flex: none; }
+.live-steps li.run { color: var(--text); }
+.live-steps li.run .ic::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s infinite; }
+.live-steps li.ok .ic { color: var(--ok); } .live-steps li.fail { color: var(--err); }
+.live-steps li.more { font-style: italic; }
+
+.ai-src { align-self: flex-start; background: none; border: 0; padding: 0 4px; font-size: 11.5px; color: var(--muted); cursor: pointer; text-align: left; }
+.ai-src:hover { color: var(--text); text-decoration: underline; }

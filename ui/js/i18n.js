@@ -289,6 +289,26 @@ const EN = {
   "İnternet araştırması açık": "Web research on", "İnternet araştırması kapalı": "Web research off", "Serbest tasarım": "Free design",
   "Adım adım": "Step by step", "Montaj motoru": "Assembly engine", "CadQuery STEP (önerilen)": "CadQuery STEP (recommended)",
   "SolidWorks (Parasolid)": "SolidWorks (Parasolid)", "Denetim temiz: çakışma ve havada parça yok": "Check clean: no clashes and no floating parts",
+  // ---- v3.0.2
+  "Model okusun (önerilen)": "Model reads it (recommended)",
+  "Okuma": "Reading",
+  "Model düşünüyor…": "Model is thinking…",
+  "Yanıt işleniyor…": "Processing the reply…",
+  "SolidWorks çalışıyor…": "SolidWorks is working…",
+  "Başlıyor…": "Starting…",
+  "Bitti": "Done",
+  "Durdu": "Stopped",
+  "Onayını bekliyor": "Waiting for your approval",
+  "Montaj çalışıyor…": "Assembly is running…",
+  "SolidWorks'te kuruluyor…": "Building in SolidWorks…",
+  "Model resmi okuyacak…": "The model will read the drawing…",
+  "Resim okunuyor…": "Reading the drawing…",
+  "Bitti. Parça SolidWorks'te.": "Done. The part is in SolidWorks.",
+  "Hata": "Error",
+  "SolidWorks (özellik ağacı)": "SolidWorks (feature tree)",
+  "(eskiz + özellik ağacı)": "(sketch + feature tree)",
+  "(içe aktarılmış gövde)": "(imported body)",
+  "Model yanıtı bekleniyor. Büyük isteklerde bulut modelleri 1-3 dk sürebilir; iş sürüyor.": "Waiting for the model. Cloud models can take 1-3 min on large requests; the job is still running.",
 };
 
 // ---- araç pencereleri (tool.html)

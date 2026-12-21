@@ -55,7 +55,7 @@ class Hub:
 
     def emit(self, ev: dict):
         ev.setdefault("ts", time.time())
-        if ev.get("type") != "screenshot":
+        if ev.get("type") not in ("screenshot", "llm"):
             self.history = (self.history + [ev])[-200:]
             if ev.get("type") in ("assistant", "done", "error"):
                 self.save()
@@ -78,6 +78,7 @@ JOBS = Jobs(HUB.emit)
 JOBS.history_file = paths.data("jobs_history.json")
 BRIDGE.on_log = lambda s: HUB.emit({"type": "log", "text": s})
 BRIDGE.on_event = HUB.emit
+lmstudio.OBSERVERS.append(HUB.emit)  # canlı durum çubuğu: her model çağrısının başı ve sonu
 
 
 def _runtime_log():
@@ -249,6 +250,17 @@ def set_agent_settings(body: dict):
     config.save(cfg)
     return {"ok": True, "deep_thinking": bool(cfg["agent"].get("deep_thinking", True)),
             "visual_check": bool(cfg.get("photo", {}).get("visual_check", False))}
+
+
+@app.get("/api/ai_source")
+def ai_source():
+    """Ajan sekmesindeki "şu an hangi model" yazısı."""
+    from . import cloud
+    c = cloud._cfg()
+    loc = {r: (lmstudio.profile(r) or {}).get("model") or "" for r in ("coder", "vision")}
+    return {"ok": True, "mode": cloud.mode(), "provider": c.get("provider") or "", "available": cloud.available(),
+            "fast": c.get("model_fast") or "", "smart": c.get("model_smart") or "", "local": loc,
+            "provider_name": (cloud.PROVIDERS.get(c.get("provider") or "") or {}).get("name", "")}
 
 
 @app.get("/api/cloud")
@@ -546,8 +558,8 @@ def _colony_start(slug: str, d, fn_name: str, prompt: str = "", name: str = "", 
         from .colony_builder import tree as CT
         meta = CT.load(d / "project_tree.json")["project_meta"]
         mode, engine = meta.get("mode", ""), engine or meta.get("engine", "")
-    if mode == "free" and not demo:
-        return _free_start(slug, d, fn_name, prompt, name, engine or "cadquery")
+    if mode in ("free", "modular") and not demo:
+        return _free_start(slug, d, fn_name, prompt, name, engine or "cadquery", mode=mode)
     eng = ColonyEngine(d, llm=FakeLLM() if demo else lmstudio_llm("smart"), emit=HUB.emit)  # bulut seçiliyse planı güçlü model yapar, yoksa yerel
     if not demo:
         eng.place_llm = lmstudio_llm("smart")  # yerleşim aritmetiği: bulut ayarlıysa güçlü model
@@ -579,14 +591,14 @@ def _colony_start(slug: str, d, fn_name: str, prompt: str = "", name: str = "", 
     return {"ok": True, "slug": slug, "job": job}
 
 
-def _free_start(slug: str, d, fn_name: str, prompt: str, name: str, engine: str):
+def _free_start(slug: str, d, fn_name: str, prompt: str, name: str, engine: str, mode: str = "free"):
     """Serbest tasarım: model ürünü kurallar içinde kendisi kurgular; program denetler, düzeltir."""
     from .colony_builder import ColonyEngine, lmstudio_llm
     from .colony_builder import free_design as FD
     from .colony_builder import tree as CT
     from .colony_builder.engine import cad_python, worker_script
     if not (d / "project_tree.json").exists():  # arayüz projeyi hemen görsün
-        FD.write_tree(d, {"name": name or prompt[:40], "slug": slug, "prompt": prompt, "mode": "free",
+        FD.write_tree(d, {"name": name or prompt[:40], "slug": slug, "prompt": prompt, "mode": mode,
                           "engine": engine, "status": "planning", "created": CT.now()}, {"parts": []})
     eng = ColonyEngine(d, llm=lmstudio_llm("smart"), emit=HUB.emit)
     COLONY[slug] = eng
@@ -598,19 +610,33 @@ def _free_start(slug: str, d, fn_name: str, prompt: str, name: str, engine: str)
             meta = CT.load(tp)["project_meta"] if tp.exists() else {}
             res: dict = {"ok": True}
             if fn_name in ("run", "resume") or not meta.get("assembly_step"):
-                res = FD.design(d, prompt or meta.get("prompt", ""), eng.llm, cad_python(), worker_script("free_asm.py"),
+                from .colony_builder import modular_design as MD
+                designer = MD.design if (meta.get("mode") or mode) == "modular" else FD.design
+                res = designer(d, prompt or meta.get("prompt", ""), eng.llm, cad_python(), worker_script("free_asm.py"),
                                 log, name=name or meta.get("name", ""), research_llm=lmstudio_llm("fast", role="research"),
                                 engine=engine, should_stop=eng.pause.is_set,
-                                rounds=int(config.get("colony.free_rounds", 4)))
+                                rounds=int(config.get("colony.free_rounds", 4)) if designer is FD.design
+                                else int(config.get("colony.modular_rounds", 3)))
                 eng.emit({"type": "colony", "project": slug, "status": CT.load(tp)["project_meta"].get("status")})
             want_sw = fn_name == "solidworks" or (fn_name in ("run", "resume") and engine == "solidworks")
             if want_sw and CT.load(tp)["project_meta"].get("assembly_step"):
                 from .colony_builder.sw_bridge import build_in_solidworks
-                log("🛠 SolidWorks'te montaj kuruluyor (Parasolid gövdeler, sabitlenmiş bileşenler)")
+                nat = None
+                if (engine or CT.load(tp)["project_meta"].get("engine")) == "solidworks":
+                    from .colony_builder.sw_native import native_parts
+                    log("🛠 Parçalar SolidWorks'te özellik özellik kuruluyor (eskiz, ekstrüzyon, kesim, döndürme)")
+                    try:
+                        nat = native_parts(BRIDGE, tp, eng.llm, log, cad_python(), worker_script("step_info.py"),
+                                           should_stop=eng.pause.is_set)
+                    except Exception as e:  # noqa: BLE001
+                        log(f"⚠ Özellikle kurulum yapılamadı ({str(e)[:200]}); parçalar içe aktarılacak")
+                log("🛠 SolidWorks'te montaj kuruluyor (sabitlenmiş bileşenler, Parasolid kopyası)")
                 sw = build_in_solidworks(BRIDGE, tp, parasolid=True)
                 t = CT.load(tp)
                 t["project_meta"]["sw_assembly"] = sw.get("assembly")
                 t["project_meta"]["parasolid"] = sw.get("parasolid")
+                if nat is not None:
+                    t["project_meta"]["sw_native"] = nat
                 CT.save(t, tp)
                 for e in sw.get("errors") or []:
                     log("SolidWorks: " + e)
@@ -621,7 +647,7 @@ def _free_start(slug: str, d, fn_name: str, prompt: str, name: str, engine: str)
         finally:
             COLONY.pop(slug, None)
             HUB.emit({"type": "colony", "project": slug, "running": False})
-    titles = {"run": "Serbest montaj tasarımı", "resume": "Serbest montaj (devam)", "solidworks": "SolidWorks montajı",
+    titles = {"run": "Alt montajlı tasarım" if mode == "modular" else "Serbest montaj tasarımı", "resume": "Serbest montaj (devam)", "solidworks": "SolidWorks montajı",
               "assemble": "Montaj STEP'i", "place": "Montaj STEP'i"}
     job = JOBS.start(titles.get(fn_name, "Serbest montaj"), run, source="colony")
     return {"ok": True, "slug": slug, "job": job}
@@ -666,7 +692,8 @@ def colony_new(body: dict):
         return {"ok": False, "error": "Ürünü tarif edin"}
     name = str(body.get("name") or "").strip() or (prompt[:40] if not demo else "Örnek rulmanlı yatak")
     d = new_project_dir(name)
-    mode = "free" if body.get("mode", "free") == "free" and not demo else "steps"
+    want = body.get("mode", "free")
+    mode = "steps" if demo else ("modular" if want in ("modular", "steps") else "free")
     engine = "solidworks" if body.get("engine") == "solidworks" else "cadquery"
     return _colony_start(d.name, d, "run", prompt, name, demo, mode=mode, engine=engine)
 

@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Callable
 
-from . import skills, fewshot, planner, drawing_pipeline, drawing_vector, cloud, config, drawing_csg, drawing_views, fastpath, lmstudio, param_drawing, paths, tool_router, cad_loop, visual_verify
+from . import skills, fewshot, planner, drawing_model, drawing_pipeline, drawing_vector, cloud, config, drawing_csg, drawing_views, fastpath, lmstudio, param_drawing, paths, tool_router, cad_loop, visual_verify
 from .approvals import APPROVALS
 from .sw_tools import BRIDGE, TOOL_SPECS
 
@@ -601,12 +601,118 @@ class Agent:
         self._photo_kinds = {str(k): str(v) for k, v in (ov.get("var_kinds") or {}).items() if str(v) in ("", "R", "Ø")}
         BRIDGE.dim_profiles = bool(self._photo_vars)
         m_ = str(ov.get("method") or "auto").lower()
-        self._photo_method = m_ if m_ in ("boolean", "bands", "auto") else "auto"
+        self._photo_method = m_ if m_ in ("boolean", "bands", "auto", "model") else "auto"
         try:
+            if self._photo_method == "model":
+                res = self._photo_model(image_bytes, mime, hint, ov)
+                if res is not None:
+                    return res
+                self.emit({"type": "log", "text": "🔎 Model okuması kurulamadı; bilgisayardaki okuma hattına geçiliyor..."})
+                self._photo_method = "auto"
             return self._run_photo(image_bytes, mime, hint)
         finally:
             BRIDGE.dim_profiles = False
             drawing_pipeline.clear_overrides()
+
+    # ------------------------------------------------------------------ resmi model okur (v3.0.2)
+    def _photo_model(self, raw: bytes, mime: str, hint: str, ov: dict) -> dict | None:
+        """Görsel model resmi okur ve CADBlueprint yazar; kullanıcının kutuları/ölçüleri/değişkenleri kesin bilgi.
+        Kurulamazsa None (çağıran yerel okuma hattına döner)."""
+        if not self.lock.acquire(blocking=False):
+            return {"ok": False, "error": "Ajan zaten çalışıyor"}
+        bp, notes, interp = None, [], ""
+        try:
+            t = time.time()
+            self.emit({"type": "log", "text": "🔎 Görünüşler ve ölçüler hazırlanıyor (senin kutuların ve harflerin)..."})
+            try:
+                pv = visual_verify.preview(raw, {k: ov[k] for k in ("views", "add") if ov.get(k)} or None)
+            except Exception as e:  # noqa: BLE001
+                log.warning("önizleme: %s", e)
+                pv = None
+            ground = drawing_model.grounding(pv, ov.get("skip"), getattr(self, "_photo_vars", None), hint)
+            self._photo_ground = ground
+            dims = drawing_model.dims_of(pv, ov.get("skip"))
+            small, _ = _shrink(raw, mime)
+            imgs = _tiles(raw) or [base64.b64encode(small).decode()]
+            self._photo_ctx = {"b64": base64.b64encode(small).decode(), "hint": hint}
+            note = ("\n(Resim 1 sayfanın tamamı; sonrakiler küçük yazılar için yakınlaştırılmış çeyrekler: sol üst, "
+                    "sağ üst, sol alt, sağ alt.)" if len(imgs) > 1 else "")
+            self.emit({"type": "log", "text": "🧠 Model resmi okuyor ve özellik listesini yazıyor..."})
+            text = self._vision(imgs, drawing_model.prompt(ground + note, hint), 7000)
+            interp = re.split(r"```", text or "", maxsplit=1)[0].strip()[:1500]
+            if interp:
+                self.emit({"type": "log", "text": "🧠 Model yorumu:\n" + interp})
+            bp = drawing_model.extract(text)
+            rounds = int(config.get("photo.model_repair_rounds", 2))
+            for i in range(rounds + 1):
+                if self.cancel.is_set():
+                    return {"ok": False, "error": "İptal edildi"}
+                if bp is None:
+                    errs, warns, size = ["geçerli CADBlueprint JSON'u yok"], [], None
+                else:
+                    errs, warns, size = drawing_model.check(bp)
+                    bad = drawing_model.outer_mismatch(size, dims)
+                    if bad and not errs and i < rounds:
+                        errs = [f"işlemlerden çıkan dış ölçüler {size} mm; şunlar resimdeki hiçbir ölçüyle tutmuyor: "
+                                + ", ".join(f"{b:g}" for b in bad) + ". Görünüşleri yeniden eşleştir."]
+                    elif bad:
+                        notes.append("⚠️ Şu dış ölçüler resimdeki ölçülerle tutmuyor: " + ", ".join(f"{b:g}" for b in bad)
+                                     + " mm. Tabloda kontrol et.")
+                    notes += [w for w in warns if w not in notes]
+                if not errs:
+                    break
+                if i == rounds:
+                    self.emit({"type": "log", "text": "⚠ Model okuması ön kontrolden geçmedi: " + "; ".join(errs[:3])})
+                    return None
+                self.emit({"type": "log", "text": f"🛠 Düzeltme {i + 1}/{rounds}: " + "; ".join(errs[:2])[:300]})
+                text = self._vision(imgs, drawing_model.repair_prompt(bp or {}, errs, ground), 7000)
+                bp = drawing_model.extract(text) or bp
+            self.emit({"type": "log", "text": f"📐 Okuma bitti ({round(time.time() - t)} sn):\n" + drawing_model.describe(bp)})
+            self.emit({"type": "geometry", "json": bp, "seconds": round(time.time() - t, 1)})
+        except Exception as e:  # noqa: BLE001
+            log.warning("model okuması: %s", e)
+            self.emit({"type": "log", "text": f"⚠ Model okuması başarısız: {str(e)[:200]}"})
+            return None
+        finally:
+            self.lock.release()
+        return self._photo_bp(bp, notes, interp)
+
+    def _photo_bp(self, bp: dict, notes: list[str], interp: str = "", reviewed: bool = False) -> dict:
+        if not reviewed and (pid := self._review("blueprint", bp, notes,
+                                                 f"Model okudu: {bp.get('part_type') or 'parça'}")):
+            return {"ok": True, "pending_approval_id": pid, "blueprint": bp}
+        title = f"Teknik resimden parça: {bp.get('part_type') or 'parça'}"
+        res = self.run_plan([("build_blueprint", {"blueprint": bp})], title, quiet=True, done_event=False)
+        ok = bool(res.get("ok"))
+        r0 = (res.get("results") or [{}])[0] if isinstance(res.get("results"), list) else {}
+        ctx = getattr(self, "_photo_ctx", None) or {}
+        if not ok and ctx.get("b64") and not self.cancel.is_set():  # SolidWorks hatasıyla bir onarım turu
+            err = str(r0.get("error") or r0.get("errors") or res.get("error") or "kurulum başarısız")[:800]
+            self.emit({"type": "log", "text": "🛠 SolidWorks kurulumu başarısız; model hatayı düzeltiyor: " + err[:200]})
+            try:
+                fixed = drawing_model.extract(self._vision([ctx["b64"]], drawing_model.repair_prompt(
+                    bp, [f"SolidWorks kurulum hatası: {err}"], getattr(self, "_photo_ground", "")), 7000))
+            except Exception as e:  # noqa: BLE001
+                fixed = None
+                log.warning("onarım: %s", e)
+            if fixed and not drawing_model.check(fixed)[0]:
+                bp = fixed
+                res = self.run_plan([("build_blueprint", {"blueprint": bp})], title, quiet=True, done_event=False)
+                ok = bool(res.get("ok"))
+                r0 = (res.get("results") or [{}])[0] if isinstance(res.get("results"), list) else {}
+        warns = [w for w in (r0.get("warnings") or []) if isinstance(w, str)]
+        extra = [x for x in (self._visual_check(), self._link_vars()) if x] if ok else []
+        head = "Model resmi okudu, parça SolidWorks'te özellik özellik kuruldu." if ok else \
+            "Model resmi okudu ama parça kurulamadı: " + str(res.get("error") or r0.get("error") or "")[:300]
+        self.emit({"type": "assistant", "text": head + "\n" + drawing_model.describe(bp)
+                   + ("\n" + "\n".join(notes + warns) if notes or warns else "")
+                   + ("\n\n" + "\n".join(extra) if extra else "")
+                   + ("\n\nYanlış bir şey varsa sohbette yaz ya da Resim sekmesinde ölçüyü düzeltip tekrar dene." if ok else "")})
+        if ok:
+            self.remember("(teknik resim: model okudu)", head + "\nbuild_blueprint: "
+                          + json.dumps(bp, ensure_ascii=False, separators=(",", ":"))[:6000])
+        self.emit({"type": "done", "summary": ""})
+        return {**res, "blueprint": bp}
 
     def _run_photo(self, image_bytes: bytes, mime: str = "image/png", hint: str = "") -> dict:
         if not self.lock.acquire(blocking=False):
@@ -877,6 +983,15 @@ class Agent:
     def build_reviewed(self, p: dict) -> dict:
         """Onaylı (kullanıcının düzenlediği) JSON'dan VLM'e gitmeden deterministik kurulum."""
         spec = p["spec"]
+        if p["builder"] == "blueprint":
+            if p.get("rows"):
+                scale = {r["path"]: r.get("scale", 1) for r in drawing_model.review_rows(spec)}
+                spec = drawing_model.apply_rows(spec, [{**r, "scale": scale.get(r.get("path"), 1)} for r in p["rows"]])
+            BRIDGE.dim_profiles = bool(getattr(self, "_photo_vars", None))
+            try:
+                return self._photo_bp(spec, p.get("notes") or [], reviewed=True)
+            finally:
+                BRIDGE.dim_profiles = False
         if p.get("rows"):
             spec = apply_numbers(spec, p["rows"])
         if p["builder"] == "views":
@@ -1046,6 +1161,8 @@ def edit_hint(request: str) -> str:
 
 def review_rows(builder: str, spec: dict) -> list[dict]:
     """Onay tablosu satırları: özellik listesinde anlamlı ölçüler, diğerlerinde bütün sayılar."""
+    if builder == "blueprint":
+        return drawing_model.review_rows(spec)
     if builder == "csg":
         try:
             rows = drawing_csg.review_rows(spec)
