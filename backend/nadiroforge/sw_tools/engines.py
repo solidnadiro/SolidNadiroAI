@@ -49,7 +49,13 @@ _TR_EN = {"flanş": "flange", "flans": "flange", "delik": "hole", "kaburga": "ri
 
 
 def cq_fewshot(description: str, k: int = 3) -> str:
-    """Açıklamaya en yakın Zero-to-CAD kod örnekleri (parametre adları üzerinden)."""
+    """Açıklamaya en yakın Zero-to-CAD kod örnekleri (parametre adları üzerinden). v3: varsayılan kapalı; model
+    ezber örneklere bakmadan kurallar içinde serbest tasarlar (config cad.fewshot=true eski davranış)."""
+    from .. import config
+    if not config.get("cad.fewshot", False):
+        return ("\nDesign freely like an experienced engineer within the rules above: choose the construction "
+                "(profiles, revolves, shells, patterns) yourself, keep features functional and manufacturable, add "
+                "realistic small fillets/chamfers only where they cannot fail.")
     from .. import cq_examples
     words = set(re.findall(r"[a-zçğıöşü]+", description.lower()))
     words |= {v for kk, v in _TR_EN.items() if any(w.startswith(kk) for w in words)}

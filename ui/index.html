@@ -220,10 +220,24 @@
   <label class="field">Görsel okuma <select id="sel-vision"></select></label>
   <label class="field">Büyük model <span class="hint">zor yazıdan-CAD işleri, isteğe bağlı</span><select id="sel-coder_big"></select></label>
   <div class="row left"><button id="btn-save-models" class="primary">Kaydet</button><button id="btn-unload" class="ghost">Belleği boşalt</button></div>
+  <details id="lm-profiles-box" class="lm-prof-box">
+    <summary>Ajan başına LM Studio ayarları</summary>
+    <p class="muted">Boş bırakılan alan LM Studio'daki kendi ayarınızdır; program ona dokunmaz. Model LM Studio'da zaten yüklüyse
+      her komutta yeniden yüklenmez. Bir ajana bağlam ya da GPU değeri verirseniz o ajan modeli kendi ayarıyla ayrı bir kopya olarak bir kez yükler.</p>
+    <div id="lm-profiles"></div>
+  </details>
 
   <h4>Bulut modeli</h4>
   <label class="field">Sağlayıcı <select id="cl-provider"></select></label>
-  <label class="field">API anahtarı <input id="cl-key" type="password" autocomplete="off"></label>
+  <div id="ag-box" class="ag-box hidden">
+    <p class="muted" id="ag-status">Durum okunuyor…</p>
+    <div class="row left"><button id="ag-install" class="ghost">Kur</button><button id="ag-login" class="ghost">Oturum aç</button><button id="ag-refresh" class="ghost">Durumu yenile</button></div>
+    <small class="field-help">Google'ın resmi Antigravity CLI'ı (agy) kendi Google hesabınızla çalışır; planınızdaki modeller (Gemini, Claude, GPT...) kullanılır.
+      Program oturum bilgilerinizi okumaz ya da saklamaz. Hesap kişiseldir: başkalarıyla paylaşmayın. Görsel okuma işleri yerel modelde kalır.</small>
+  </div>
+  <label class="field" id="cl-key-row">API anahtarı <input id="cl-key" type="password" autocomplete="off"></label>
+  <div class="row left" id="cl-list-row"><button id="cl-list" class="ghost sm">Kullanılabilir modelleri göster</button><span class="muted" id="cl-list-info"></span></div>
+  <div id="cl-model-list" class="cl-model-list hidden"></div>
   <label class="field hidden" id="cl-url-row">Adres (OpenAI uyumlu) <input id="cl-url" placeholder="https://.../v1"></label>
   <label class="field">Hızlı model <input id="cl-fast" list="cl-models"></label>
   <label class="field">Güçlü model <input id="cl-smart" list="cl-models"></label>
@@ -232,6 +246,11 @@
   <datalist id="cl-models"></datalist>
   <p class="muted" id="cl-usage"></p>
   <div class="row left"><button id="cl-save" class="primary">Kaydet</button><button id="cl-test" class="ghost">Dene</button><button id="cl-probe" class="ghost">Modelleri tara</button></div>
+
+  <h4>İnternetten araştırma</h4>
+  <label class="check"><input type="checkbox" id="rs-enabled"> Tasarımda hazır parça ve katalog verisi için internette araştır</label>
+  <small class="field-help">Ajan motor, rulman, cıvata, profil gibi hazır parçaların katalog ölçülerini ve üreticilerin paylaştığı STEP dosyalarını
+    arar; yerel modde de API modunda da çalışır. Bulunan ölçüler kaynağıyla birlikte tasarım notuna yazılır; doğrulanamayan değer "taslak" işaretlenir.</small>
 </section>
 
 <div id="modal" class="modal hidden">

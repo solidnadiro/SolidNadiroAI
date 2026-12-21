@@ -334,7 +334,14 @@ def test_cadquery_bridge_guard_and_fewshot():
     from nadiroforge import cadquery_bridge as cb
     from nadiroforge.sw_tools import engines
     assert "result" in cb.extract_code("```python\nresult = 1\n```")
-    assert "flange" in engines.cq_fewshot("flanşlı burç").lower() or "```python" in engines.cq_fewshot("flanşlı burç")
+    assert "Design freely" in engines.cq_fewshot("flanşlı burç")  # v3: ezber örnek yok, kurallı serbest tasarım
+    from nadiroforge import config
+    cfg = config.load()
+    cfg.setdefault("cad", {})["fewshot"] = True
+    try:
+        assert "```python" in engines.cq_fewshot("flanşlı burç")
+    finally:
+        cfg["cad"]["fewshot"] = False
     if cb.available():
         assert cb.run("import os\nresult = 1")["ok"] is False
         r = cb.run("import cadquery as cq\nresult = cq.Workplane().box(10, 20, 30)")

@@ -128,11 +128,20 @@ def settle(tree: dict, max_moves: int = 400, bounds: dict | None = None) -> list
         main = max(gs, key=lambda g: _vol(boxes, g))
         anchor = [b for b in boxes if b["unit"] in main]
         best = None
+        links: dict[str, set[str]] = {}
+        for nd in tree["nodes"]:
+            if T.is_leaf(nd):
+                for c_id in (nd.get("spec") or {}).get("connects_to") or []:
+                    links.setdefault(nd["id"], set()).add(str(c_id))
+                    links.setdefault(str(c_id), set()).add(nd["id"])
         for g in gs:
             if g is main:
                 continue
+            g_ids = {u[0] for u in g}
+            pref_ids = {cid for nid in g_ids for cid in links.get(nid, ())}
+            targets = [c for c in anchor if c["unit"][0] in pref_ids] or anchor
             for a in (b for b in boxes if b["unit"] in g):
-                for c in anchor:
+                for c in targets:
                     mv = _move_to_touch(a, c)
                     d = math.sqrt(sum(v * v for v in mv))
                     if d > 0 and (best is None or d < best[0]):

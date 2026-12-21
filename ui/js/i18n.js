@@ -273,6 +273,22 @@ const EN = {
   "Hızlı": "Fast", "Yüksek": "High", "Paylaşmaya hazır": "Ready to share", "Beyaz": "White", "Siyah": "Black", "Gri": "Grey",
   "Kırmızı": "Red", "Mavi": "Blue", "Turuncu": "Orange", "Krom": "Chrome", "Paslanmaz çelik": "Stainless steel", "Alüminyum": "Aluminium",
   "Çelik": "Steel", "Plastik": "Plastic", "Mat": "Matte", "Parlak": "Glossy", "Lastik": "Rubber", "Cam": "Glass", "Ahşap": "Wood",
+  // ---- v3.0.0
+  "Saydamlık": "Transparency", "Opak": "Opaque", "Saydam": "Transparent",
+  "Hayalet (X-ray)": "Ghost (X-ray)", "Cam gibi": "Glass-like", "Buzlu cam": "Frosted glass",
+  "Kenarlar belirgin kalır, içindeki parçalar görünür": "Edges stay crisp, the parts inside show through", "Rengini koruyan berrak, kırılmalı saydamlık": "Clear, refractive transparency that keeps its colour", "Yumuşak dağıtan, mat saydamlık": "Soft, diffusing matte transparency",
+  "Ajan başına LM Studio ayarları": "LM Studio settings per agent", "Bu ajanı kaydet": "Save this agent", "Ajan ayarı kaydedildi": "Agent setting saved",
+  "Bağlam": "Context", "Sıcaklık": "Temperature", "En fazla token": "Max tokens",
+  "LM Studio ayarı": "LM Studio setting", "Tamamı GPU": "All on GPU", "%75 GPU": "75% GPU",
+  "%50 GPU": "50% GPU", "Yalnız CPU": "CPU only", "Ajan (sohbet ve SolidWorks işleri)": "Agent (chat and SolidWorks tasks)",
+  "Resim / fotoğraf okuma": "Drawing / photo reading", "Montaj ve serbest tasarım (CadQuery)": "Assembly and free design (CadQuery)", "İnternet araştırması": "Web research",
+  "Kullanılabilir modelleri göster": "Show available models", "Hesabımdaki modelleri göster": "Show models on my account", "Modeller okunuyor…": "Reading models…",
+  "Hızlı": "Fast", "Güçlü": "Strong", "Kur": "Install",
+  "Oturum aç": "Sign in", "Hesap değiştir": "Switch account", "Durumu yenile": "Refresh status",
+  "Durum okunuyor…": "Reading status…", "İnternetten araştırma": "Web research", "Tasarımda hazır parça ve katalog verisi için internette araştır": "Search the web for off-the-shelf parts and catalogue data while designing",
+  "İnternet araştırması açık": "Web research on", "İnternet araştırması kapalı": "Web research off", "Serbest tasarım": "Free design",
+  "Adım adım": "Step by step", "Montaj motoru": "Assembly engine", "CadQuery STEP (önerilen)": "CadQuery STEP (recommended)",
+  "SolidWorks (Parasolid)": "SolidWorks (Parasolid)", "Denetim temiz: çakışma ve havada parça yok": "Check clean: no clashes and no floating parts",
 };
 
 // ---- araç pencereleri (tool.html)

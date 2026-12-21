@@ -142,7 +142,8 @@ function effective(it) {
   if (!pick) return { ...auto, src: "auto" };
   const p = RD.opts.materials.presets[pick.preset] || RD.opts.materials.presets[auto.preset];
   const color = p.colorable ? (pick.color || (pick.preset === auto.preset ? auto.color : rgbHex(p.color))) : rgbHex(p.color);
-  return { preset: pick.preset, color, src: own ? "own" : "all", texture: pick.texture, tex_scale: pick.tex_scale, image: pick.image };
+  return { preset: pick.preset, color, src: own ? "own" : "all", texture: pick.texture, tex_scale: pick.tex_scale, image: pick.image,
+    transp: pick.transp || 0, see: pick.see || "ghost" };
 }
 
 function swatchCss(preset, hex) {
@@ -180,9 +181,9 @@ function rdPartsRender() {
       const e = effective(it), open = RD.open === it.id;
       return `<div class="rd-part${open ? " open" : ""}" data-id="${esc(it.id)}">
         <button class="rd-part-row" data-id="${esc(it.id)}">
-          <span class="rd-dot" style="background:${swatchCss(e.preset, e.color)}"></span>
+          <span class="rd-dot${e.transp ? " see" : ""}" style="background:${swatchCss(e.preset, e.color)}${e.transp ? `;opacity:${(1 - e.transp * 0.8).toFixed(2)}` : ""}"></span>
           <span class="rd-part-name">${esc(it.label)}${counts[fileKey(it)] > 1 ? ` <i class="muted">×${counts[fileKey(it)]}</i>` : ""}</span>
-          <span class="rd-part-mat ${e.src !== "auto" ? "set" : ""}">${esc(P[e.preset]?.title || e.preset)}</span>
+          <span class="rd-part-mat ${e.src !== "auto" ? "set" : ""}">${esc(P[e.preset]?.title || e.preset)}${e.transp ? ` · %${Math.round(e.transp * 100)} saydam` : ""}</span>
           <span class="rd-part-go">${open ? "Kapat" : "Ata"}</span>
         </button>
         ${open ? rdPicker(it, e, counts[fileKey(it)] > 1) : ""}
@@ -219,6 +220,13 @@ function rdPicker(it, e, many) {
       ${e.texture === "image" ? `<button class="ghost sm rd-tex-img">${e.image ? "Resmi değiştir" : "Resim seç…"}</button><code class="rd-tex-path" title="${esc(e.image || "")}">${esc((e.image || "").split(/[\\/]/).pop() || "seçilmedi")}</code>` : ""}
       <label>Desen boyutu <input type="range" class="rd-tex-scale" min="0.25" max="4" step="0.25" value="${e.tex_scale || 1}"><span>${e.tex_scale || 1}×</span></label>
     </div>` : ""}
+    <div class="rd-label">Saydamlık</div>
+    <div class="rd-see">
+      <label class="rd-see-amt"><span class="rd-see-t">${e.transp ? "Saydam" : "Opak"}</span><input type="range" class="rd-see-scale" min="0" max="90" step="5" value="${Math.round((e.transp || 0) * 100)}"><span class="rd-see-v">%${Math.round((e.transp || 0) * 100)}</span></label>
+      ${e.transp ? `<div class="rd-see-styles">${Object.entries(RD.opts.materials.see_styles || {}).map(([k, v]) =>
+        `<button class="rd-see-b${(e.see || "ghost") === k ? " on" : ""}" data-s="${k}" title="${esc(v.desc)}"><span class="rd-see-i s-${k}" style="--c:${e.color}"></span><span>${esc(v.title)}</span></button>`).join("")}</div>
+      <p class="muted rd-see-hint">${esc((RD.opts.materials.see_styles || {})[e.see || "ghost"]?.desc || "")}</p>` : ""}
+    </div>
     <div class="rd-picker-foot">
       ${many ? `<label class="check"><input type="checkbox" class="rd-all" ${allOn ? "checked" : ""}> Bu parçanın tüm kopyalarına uygula</label>` : "<span></span>"}
       <span class="muted rd-auto">SolidWorks: ${esc(presets[it.auto.preset]?.title || "")}${it.auto.why ? " · " + esc(it.auto.why) : ""}</span>
@@ -236,7 +244,8 @@ function rdPickerWire(it) {
     const m = docMats(), e = effective(it);
     const useAll = counts > 1 && $(".rd-all", box)?.checked;
     const key = useAll ? fileKey(it) : it.id;
-    const next = { preset: e.preset, color: e.color, texture: e.texture, tex_scale: e.tex_scale, image: e.image, ...patch };
+    const next = { preset: e.preset, color: e.color, texture: e.texture, tex_scale: e.tex_scale, image: e.image,
+      transp: e.transp, see: e.see, ...patch };
     if (useAll) delete m[it.id];
     m[key] = next;
     setDocMats(m);
@@ -263,6 +272,12 @@ function rdPickerWire(it) {
     const r = await post("/api/pick", { kind: "file", title: "Doku resmi seç (PNG/JPG)", ext: ".jpg" }).catch(() => null);
     if (r && r.ok && r.paths.length) set({ texture: "image", image: r.paths[0] });
   };
+  const sv = $(".rd-see-scale", box);
+  if (sv) {
+    sv.oninput = () => { $(".rd-see-v", box).textContent = "%" + sv.value; };
+    sv.onchange = () => set({ transp: parseInt(sv.value, 10) / 100 });
+  }
+  $$(".rd-see-b", box).forEach((b) => b.onclick = () => set({ see: b.dataset.s }));
   const ts = $(".rd-tex-scale", box);
   if (ts) ts.onchange = () => set({ tex_scale: parseFloat(ts.value) });
   const ci = $(".rd-custom input", box);
@@ -280,7 +295,7 @@ function rdPickerWire(it) {
 
 function rdMaterialsPayload() {
   const out = {};
-  for (const [k, v] of Object.entries(docMats())) out[k] = { preset: v.preset, color: v.color, texture: v.texture, tex_scale: v.tex_scale, image: v.image };
+  for (const [k, v] of Object.entries(docMats())) out[k] = { preset: v.preset, color: v.color, texture: v.texture, tex_scale: v.tex_scale, image: v.image, transp: v.transp, see: v.see };
   return out;
 }
 

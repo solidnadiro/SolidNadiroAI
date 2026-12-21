@@ -26,7 +26,15 @@ async function loadSettings() {
     Object.entries(c.providers).forEach(([k, v]) => { const o = new Option(v, k); o.selected = k === c.provider; sel.add(o); });
     $("#cl-fast").value = c.model_fast || ""; $("#cl-smart").value = c.model_smart || ""; $("#cl-url").value = c.base_url || "";
     $("#cl-fallback").value = c.fallback_models || "";
-    const showUrl = () => $("#cl-url-row").classList.toggle("hidden", sel.value !== "custom");
+    const showUrl = () => {
+      const ag = sel.value === "antigravity";
+      $("#cl-url-row").classList.toggle("hidden", sel.value !== "custom");
+      $("#cl-key-row").classList.toggle("hidden", ag);
+      $("#ag-box").classList.toggle("hidden", !ag);
+      $("#cl-list").textContent = ag ? "Hesabımdaki modelleri göster" : "Kullanılabilir modelleri göster";
+      $("#cl-model-list").classList.add("hidden"); $("#cl-list-info").textContent = "";
+      if (ag) agStatus();
+    };
     sel.onchange = showUrl; showUrl();
     $("#cl-key").placeholder = c.has_key ? "kayıtlı (değiştirmek için yenisini yaz)" : "API anahtarı";
     const u = c.usage || {};
@@ -35,6 +43,8 @@ async function loadSettings() {
     modeHint(c.mode, c.has_key);
     if (c.has_key) loadCloudModels();
   }
+  loadProfiles();
+  api("/api/agent/settings").then((a) => { $("#rs-enabled").checked = a.web_research !== false; }).catch(() => null);
 }
 function modeHint(mode, hasKey) {
   const t = { local: "Her şey bu bilgisayarda, LM Studio modelleriyle çalışır.",
@@ -88,3 +98,86 @@ $("#cl-test").onclick = async () => {
     post("/api/ui-lang", { lang: el.value }).catch(() => null).finally(() => location.reload());
   });
 })();
+
+
+// ---- Ajan başına LM Studio ayarları
+const GPU_OPTS = [["", "LM Studio ayarı"], ["max", "Tamamı GPU"], ["0.75", "%75 GPU"], ["0.5", "%50 GPU"], ["off", "Yalnız CPU"]];
+async function loadProfiles() {
+  const [p, m] = await Promise.all([api("/api/lmstudio/profiles").catch(() => null), api("/api/models").catch(() => null)]);
+  if (!p) return;
+  const models = (m && m.models || []).filter((x) => (x.arch || "").toLowerCase() !== "clip");
+  const loaded = p.loaded || [];
+  $("#lm-profiles").innerHTML = p.agents.map((a) => {
+    const o = a.own || {};
+    const opts = [`<option value="">${a.model ? "Varsayılan: " + esc(a.model) : "— seçilmedi —"}</option>`]
+      .concat(models.map((x) => `<option value="${esc(x.key)}"${x.key === o.model ? " selected" : ""}>${esc(x.key)} · ${x.size_gb} GB</option>`));
+    const live = loaded.filter((l) => a.model && (l.key || "").split("@")[0] === a.model.split("@")[0]);
+    return `<div class="lm-prof" data-role="${a.role}">
+      <div class="lm-prof-h"><b>${esc(a.title)}</b>${live.length ? `<span class="muted"> · yüklü: ${live.map((l) => esc(l.identifier) + (l.context ? ` (${l.context} bağlam)` : "")).join(", ")}</span>` : ""}</div>
+      <div class="lm-prof-grid">
+        <label>Model <select data-k="model">${opts.join("")}</select></label>
+        <label>Bağlam <input data-k="context_length" type="number" min="2048" step="1024" placeholder="LM Studio" value="${o.context_length ?? ""}"></label>
+        <label>GPU <select data-k="gpu">${GPU_OPTS.map(([v, t]) => `<option value="${v}"${String(o.gpu ?? "") === v ? " selected" : ""}>${t}</option>`).join("")}</select></label>
+        <label>Sıcaklık <input data-k="temperature" type="number" min="0" max="2" step="0.05" placeholder="program" value="${o.temperature ?? ""}"></label>
+        <label>En fazla token <input data-k="max_tokens" type="number" min="256" step="256" placeholder="program" value="${o.max_tokens ?? ""}"></label>
+        <label>Top P <input data-k="top_p" type="number" min="0" max="1" step="0.05" placeholder="LM Studio" value="${o.top_p ?? ""}"></label>
+      </div>
+      <div class="row left"><button class="ghost sm lm-prof-save">Bu ajanı kaydet</button></div>
+    </div>`;
+  }).join("") || `<p class="muted">LM Studio'ya ulaşılamadı.</p>`;
+  $$("#lm-profiles .lm-prof-save").forEach((b) => b.onclick = async () => {
+    const box = b.closest(".lm-prof"), body = {};
+    $$("[data-k]", box).forEach((el) => { body[el.dataset.k] = el.value; });
+    const r = await post("/api/lmstudio/profiles/" + box.dataset.role, body);
+    toast(r.ok ? "Ajan ayarı kaydedildi" : esc(r.error), r.ok ? "" : "err");
+    loadProfiles();
+  });
+}
+
+// ---- Anahtarla kullanılabilir modeller (kaydetmeden)
+let _clTimer = null;
+async function listKeyModels(quiet = false) {
+  const prov = $("#cl-provider").value;
+  if (!prov) { if (!quiet) toast("Önce sağlayıcı seçin", "warn"); return; }
+  $("#cl-list-info").textContent = "Modeller okunuyor…";
+  const r = await post("/api/cloud/models_for_key", { provider: prov, api_key: $("#cl-key").value, base_url: $("#cl-url").value }).catch(() => null);
+  if (!r || !r.ok) {
+    $("#cl-list-info").textContent = r ? "Okunamadı: " + r.error : "Okunamadı";
+    $("#cl-model-list").classList.add("hidden");
+    return;
+  }
+  $("#cl-models").innerHTML = r.models.map((x) => `<option value="${esc(x.id)}">${esc(x.name || "")}</option>`).join("");
+  $("#cl-list-info").textContent = `${r.models.length} model kullanılabilir. Birine tıklayıp hızlı ya da güçlü model yapın.`;
+  const box = $("#cl-model-list");
+  box.innerHTML = r.models.map((x) => `<div class="cl-m"><span title="${esc(x.id)}">${esc(x.name && x.name !== x.id ? x.name + " · " : "")}<code>${esc(x.id)}</code></span>
+      <button class="ghost sm" data-set="fast" data-id="${esc(x.id)}">Hızlı</button><button class="ghost sm" data-set="smart" data-id="${esc(x.id)}">Güçlü</button></div>`).join("");
+  box.classList.toggle("hidden", !r.models.length);
+  $$("#cl-model-list button").forEach((b) => b.onclick = () => {
+    $(b.dataset.set === "fast" ? "#cl-fast" : "#cl-smart").value = b.dataset.id;
+    toast(`${b.dataset.set === "fast" ? "Hızlı" : "Güçlü"} model: ${esc(b.dataset.id)} (Kaydet'e basın)`);
+  });
+}
+$("#cl-list").onclick = () => listKeyModels();
+$("#cl-key").addEventListener("input", () => {
+  clearTimeout(_clTimer);
+  if ($("#cl-key").value.trim().length >= 20) _clTimer = setTimeout(() => listKeyModels(true), 900);
+});
+
+// ---- Google Antigravity
+async function agStatus() {
+  const s = await api("/api/antigravity").catch(() => null);
+  if (!s) return;
+  $("#ag-status").textContent = !s.installed ? s.note
+    : s.signed_in ? `Bağlı · ${s.version} · ${s.models.length} model` : `Kurulu (${s.version}) ama oturum açılmamış.`;
+  $("#ag-install").classList.toggle("hidden", !!s.installed);
+  $("#ag-login").textContent = s.signed_in ? "Hesap değiştir" : "Oturum aç";
+}
+$("#ag-install").onclick = async () => { const r = await post("/api/antigravity/install"); toast(r.ok ? r.note : esc(r.error), r.ok ? "" : "err"); };
+$("#ag-login").onclick = async () => { const r = await post("/api/antigravity/login"); toast(r.ok ? r.note : esc(r.error), r.ok ? "" : "err"); };
+$("#ag-refresh").onclick = () => agStatus();
+
+// ---- İnternet araştırması
+$("#rs-enabled").onchange = async () => {
+  await post("/api/agent/settings", { web_research: $("#rs-enabled").checked });
+  toast($("#rs-enabled").checked ? "İnternet araştırması açık" : "İnternet araştırması kapalı");
+};

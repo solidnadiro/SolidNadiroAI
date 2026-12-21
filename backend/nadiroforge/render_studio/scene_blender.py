@@ -358,7 +358,111 @@ def build(name, preset, color, tex=None):
             apply_texture(m, tex["texture"], tex.get("tex_scale", 1.0), tex.get("image"))
         except Exception as e:  # noqa: BLE001  (doku eklenemezse malzeme dokusuz kalır)
             print("NF_WARN doku:", e, flush=True)
-    return m.done()
+    mat = m.done()
+    if tex and float(tex.get("transp") or 0) > 0.01:
+        try:
+            see_through(m, c, float(tex["transp"]), tex.get("see") or "ghost")
+        except Exception as e:  # noqa: BLE001  (saydamlık kurulamazsa parça opak kalır)
+            print("NF_WARN saydamlik:", e, flush=True)
+    return mat
+
+
+SEE_USED = []
+
+
+def see_through(m, c, transp, style):
+    """Parça saydamlığı. ghost: yüze dik bakılan yer saydam, sıyırarak bakılan kenarlar dolgun kalır (Fresnel/katman
+    ağırlığı) -> X-ray çizim kalitesinde siluet; içteki parçalar net görünür. Gölgesi de saydamlıkla orantılı
+    açılır, böylece hayalet gövde sahneyi karartmaz. glass/frosted: Principled iletim (kırılma) ile renk tonlu
+    berrak ya da buzlu cam; metal yansıması kapatılır (metal saydam olamaz)."""
+    SEE_USED.append(style)
+    b, N, L = m.b, m.N, m.L
+    if style in ("glass", "frosted"):
+        # Hazır malzemenin düğümleri (doku, fırça izi, boya kaplaması) camı bulandırır: cam için temiz bir yüzey
+        # kurulur; yalnız kenar yuvarlatma normali korunur. Renk tonu malzemenin renginden gelir.
+        out = next(n for n in N if n.type == "OUTPUT_MATERIAL")
+        g = N.new("ShaderNodeBsdfPrincipled")
+        tint = [min(1.0, x * 0.55 + 0.45) for x in lin(c)]
+        set_in(g, "Base Color", (*tint, 1))
+        set_in(g, "Metallic", 0.0)
+        set_in(g, "Roughness", 0.14 if style == "frosted" else 0.0)
+        set_in(g, "IOR", 1.49)
+        set_in(g, ["Transmission Weight", "Transmission"], 1.0)
+        if style == "glass":
+            set_in(g, ["Coat Weight"], 0.25)
+            set_in(g, ["Coat Roughness"], 0.0)
+        if m.base_normal is not None:
+            L.new(m.base_normal, g.inputs["Normal"])
+        # opaklık payı: düşük saydamlıkta yüzey biraz kendi renginde (dolgun) görünür
+        body = N.new("ShaderNodeBsdfPrincipled")
+        set_in(body, "Base Color", (*lin(c), 1))
+        set_in(body, "Roughness", 0.25 if style == "frosted" else 0.08)
+        set_in(body, ["Coat Weight"], 0.0 if style == "frosted" else 0.5)
+        if m.base_normal is not None:
+            L.new(m.base_normal, body.inputs["Normal"])
+        mb = N.new("ShaderNodeMixShader")
+        mb.inputs["Fac"].default_value = min(1.0, 0.25 + transp)  # 1 = tamamen cam
+        L.new(body.outputs[0], mb.inputs[1])
+        L.new(g.outputs[0], mb.inputs[2])
+        # Kostik kapalıyken cam arkası ışık almaz ve içi kararır: gölge ışınları camdan (renk tonuyla) geçer
+        lp = N.new("ShaderNodeLightPath")
+        k = N.new("ShaderNodeMath")
+        k.operation = "MULTIPLY"
+        L.new(lp.outputs["Is Shadow Ray"], k.inputs[0])
+        k.inputs[1].default_value = 0.35 + 0.6 * transp
+        tr = N.new("ShaderNodeBsdfTransparent")
+        tr.inputs["Color"].default_value = (*[min(1.0, x * 0.5 + 0.5) for x in lin(c)], 1)
+        mix = N.new("ShaderNodeMixShader")
+        L.new(k.outputs["Value"], mix.inputs["Fac"])
+        L.new(mb.outputs[0], mix.inputs[1])
+        L.new(tr.outputs[0], mix.inputs[2])
+        L.new(mix.outputs[0], out.inputs["Surface"])
+        return
+    out = next(n for n in N if n.type == "OUTPUT_MATERIAL")
+    src = out.inputs["Surface"].links[0].from_socket if out.inputs["Surface"].links else b.outputs[0]
+    lw = N.new("ShaderNodeLayerWeight")
+    lw.inputs["Blend"].default_value = 0.42
+    if m.normal is not None:
+        L.new(m.normal, lw.inputs["Normal"])
+    base = (1.0 - transp) * 0.6  # yüze dik bakışta görünürlük (X-ray: içerisi net okunsun)
+    edge = N.new("ShaderNodeMapRange")
+    edge.inputs["From Min"].default_value = 0.0
+    edge.inputs["From Max"].default_value = 1.0
+    edge.inputs["To Min"].default_value = base
+    edge.inputs["To Max"].default_value = min(1.0, base + 0.6 + transp * 0.2)
+    L.new(lw.outputs["Facing"], edge.inputs["Value"])
+    lp = N.new("ShaderNodeLightPath")  # gölge ışınlarında daha da saydam: yumuşak, açık gölge
+    sh = N.new("ShaderNodeMath")
+    sh.operation = "MULTIPLY_ADD"
+    L.new(lp.outputs["Is Shadow Ray"], sh.inputs[0])
+    sh.inputs[1].default_value = -0.6
+    sh.inputs[2].default_value = 1.0
+    fac = N.new("ShaderNodeMath")
+    fac.operation = "MULTIPLY"
+    fac.use_clamp = True
+    L.new(edge.outputs["Result"], fac.inputs[0])
+    L.new(sh.outputs["Value"], fac.inputs[1])
+    geo = N.new("ShaderNodeNewGeometry")  # arka yüzler (kabuğun iç duvarı) neredeyse tamamen saydam
+    bk = N.new("ShaderNodeMath")
+    bk.operation = "MULTIPLY_ADD"
+    L.new(geo.outputs["Backfacing"], bk.inputs[0])
+    bk.inputs[1].default_value = -0.8
+    bk.inputs[2].default_value = 1.0
+    fac2 = N.new("ShaderNodeMath")
+    fac2.operation = "MULTIPLY"
+    fac2.use_clamp = True
+    L.new(fac.outputs["Value"], fac2.inputs[0])
+    L.new(bk.outputs["Value"], fac2.inputs[1])
+    fac = fac2
+    tr = N.new("ShaderNodeBsdfTransparent")
+    tr.inputs["Color"].default_value = (*[min(1.0, x * 0.25 + 0.75) for x in lin(c)], 1)  # hafif renk tonu
+    mix = N.new("ShaderNodeMixShader")
+    L.new(fac.outputs["Value"], mix.inputs["Fac"])
+    L.new(tr.outputs[0], mix.inputs[1])
+    L.new(src, mix.inputs[2])
+    set_in(b, ["Coat Weight"], max(0.4, float(b.inputs["Coat Weight"].default_value) if "Coat Weight" in b.inputs else 0))
+    set_in(b, ["Coat Roughness"], 0.03)
+    L.new(mix.outputs[0], out.inputs["Surface"])
 
 
 mats = job.get("materials") or {}
@@ -401,6 +505,10 @@ cyc.use_adaptive_sampling = True
 cyc.max_bounces = 12
 cyc.glossy_bounces = 6
 cyc.transmission_bounces = 12
+if SEE_USED:  # saydam parçalar üst üste binince kararmasın (her katman bir saydamlık sekmesi)
+    cyc.transparent_max_bounces = 64
+    cyc.transmission_bounces = 24
+    cyc.max_bounces = 24
 cyc.caustics_reflective = False
 cyc.caustics_refractive = False
 cyc.blur_glossy = 0.5

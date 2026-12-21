@@ -206,47 +206,168 @@ def loaded_models() -> list[str]:
         return []
 
 
+
+# --------------------------------------------------------------------------- ajan profilleri
+# Her ajan (rol) kendi LM Studio ayarlarıyla çalışabilir. Boş bırakılan ayar LM Studio'nun kendi (modele kaydedilmiş)
+# ayarıdır: program hiçbir şeyi değiştirmez. Model LM Studio'da zaten yüklüyse olduğu gibi kullanılır, yeniden
+# yüklenmez (kullanıcının LM Studio'da verdiği bağlam, GPU, flash attention vb. her komutta korunur).
+AGENTS: dict[str, dict] = {
+    "coder": {"title": "Ajan (sohbet ve SolidWorks işleri)", "fallback": []},
+    "vision": {"title": "Resim / fotoğraf okuma", "fallback": []},
+    "assembly": {"title": "Montaj ve serbest tasarım (CadQuery)", "fallback": ["coder_big", "coder"]},
+    "research": {"title": "İnternet araştırması", "fallback": ["coder"]},
+    "coder_big": {"title": "Yazıdan CAD (büyük model)", "fallback": ["coder"], "hidden": True},
+    "cad_vision": {"title": "Fotoğraftan CAD", "fallback": ["vision"], "hidden": True},
+}
+LOAD_KEYS = ("context_length", "gpu", "parallel", "ttl")
+REQ_KEYS = ("temperature", "max_tokens", "top_p", "top_k", "repeat_penalty", "reasoning_effort")
+
+
+def profile(role: str) -> dict:
+    """Rolün etkin ayarları: kendi profili, yoksa geri dönüş rolünün profili; model ise models.<rol>'den."""
+    profs = config.get("lmstudio.profiles") or {}
+    chain = [role, *AGENTS.get(role, {}).get("fallback", [])]
+    model, owner = "", role
+    for r in chain:
+        p = profs.get(r) or {}
+        m = (p.get("model") or config.get(f"models.{r}") or "").strip()
+        if m:
+            model, owner = m, r
+            break
+    own = dict(profs.get(owner) or {})
+    own.update({k: v for k, v in (profs.get(role) or {}).items() if v not in (None, "")})
+    own["model"] = model
+    own["role"] = owner
+    return own
+
+
+def save_profile(role: str, data: dict) -> dict:
+    cfg = config.load()
+    lm = cfg.setdefault("lmstudio", {})
+    profs = lm.setdefault("profiles", {})
+    clean: dict = {}
+    for k in ("model", *LOAD_KEYS, *REQ_KEYS):
+        v = data.get(k)
+        if v in (None, ""):
+            continue
+        if k in ("context_length", "parallel", "ttl", "max_tokens", "top_k"):
+            try:
+                v = int(float(v))
+            except (TypeError, ValueError):
+                continue
+        elif k in ("temperature", "top_p", "repeat_penalty"):
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                continue
+        clean[k] = v
+    profs[role] = clean
+    if "model" in clean and role in ("coder", "vision", "coder_big"):
+        cfg.setdefault("models", {})[role] = clean["model"]
+    config.save(cfg)
+    return clean
+
+
+def loaded_info() -> list[dict]:
+    """LM Studio'da şu an yüklü modeller: identifier, modelKey, contextLength."""
+    code, out = run_lms("ps", "--json")
+    if code == 0:
+        try:
+            return [{"identifier": m.get("identifier") or m.get("modelKey"), "key": m.get("modelKey") or m.get("path"),
+                     "context": m.get("contextLength")} for m in json.loads(out)]
+        except json.JSONDecodeError:
+            pass
+    return [{"identifier": i, "key": i, "context": None} for i in loaded_models()]
+
+
+def _same_key(a: str, b: str) -> bool:
+    a = (a or "").split("@")[0].lower()
+    b = (b or "").split("@")[0].lower()
+    return bool(a and b) and (a == b or a.split("/")[-1] == b.split("/")[-1])
+
+
 class VramManager:
-    """Aynı anda VRAM'de tek model tutar. Rol değişince `lms unload --all` + `lms load`."""
+    """Ajanların modellerini LM Studio'da hazır tutar; kullanıcının ayarlarına dokunmaz.
+
+    - Model zaten yüklüyse (kim yüklemiş olursa olsun) aynen kullanılır.
+    - Ajan profilinde açık bir yükleme ayarı (bağlam, GPU...) varsa model o ajana özel kimlikle (nf-<rol>) bu
+      ayarlarla bir kez yüklenir; sonraki komutlarda yeniden yüklenmez.
+    - Bellek yetmezse yalnız programın kendi yüklediği modeller boşaltılır; kullanıcının yüklediklerine dokunulmaz.
+    """
 
     def __init__(self):
         self._lock = threading.RLock()
         self.current: str | None = None
-
-    def _same(self, key: str, loaded: list[str]) -> bool:
-        k = key.split("@")[0].split("/")[-1].lower()
-        return any(k in (m or "").lower() for m in loaded)
+        self.own: set[str] = set()  # bu programın yüklediği kimlikler
 
     def ensure(self, role: str) -> str:
-        key = config.get(f"models.{role}")
+        """Rolün API'de kullanılacak model kimliğini döndürür (gerekirse yükler)."""
+        prof = profile(role)
+        key = prof.get("model")
         if not key:
-            raise RuntimeError(f"'{role}' rolü için model seçilmemiş: LM Studio'dan bir model indirip Ayarlar'dan seçin.")
+            raise RuntimeError(f"'{AGENTS.get(role, {}).get('title', role)}' için model seçilmemiş: "
+                               "LM Studio'dan bir model indirip Ayarlar'dan seçin.")
+        load_opts = {k: prof[k] for k in LOAD_KEYS if prof.get(k) not in (None, "")}
+        ident = f"nf-{prof['role']}" if load_opts else None
         with self._lock:
             if not ensure_server():
                 raise RuntimeError("LM Studio sunucusu başlatılamadı (localhost:1234)")
-            loaded = loaded_models()
-            if self.current == key and self._same(key, loaded):
-                return key
-            if len(loaded) == 1 and self._same(key, loaded) and self.current is not None:
-                self.current = key
-                return key
-            # bu süreçte ilk kullanım: model başka ayarlarla (ör. eski kısmi GPU) yüklü kalmış olabilir -> yeniden yükle
-            log.info("VRAM swap: unload --all -> load %s", key)
-            run_lms("unload", "--all", timeout=60)
-            lm = config.load()["lmstudio"]
-            ratio = gpu_ratio(key)
-            log.info("GPU offload %s (bütçe %s GB)", ratio, vram_budget())
-            args = ["load", key, "--gpu", ratio, "--context-length",
-                    str(lm["context_length"]), "-y"]
-            code, out = run_lms(*args, timeout=float(lm["load_timeout_s"]))
+            loaded = loaded_info()
+            if ident:  # bu ajana özel ayarlarla yüklenmiş kopya
+                hit = next((m for m in loaded if m["identifier"] == ident and _same_key(m["key"], key)), None)
+                if not hit and config.get("lmstudio.reuse_loaded", True):
+                    # aynı model kullanıcının istediği bağlamla zaten açıksa ikinci kopya yükleme
+                    want = load_opts.get("context_length")
+                    hit = next((m for m in loaded if _same_key(m["key"], key) and want and m["context"] == want
+                                and "gpu" not in load_opts), None)
+            else:
+                hit = next((m for m in loaded if _same_key(m["key"], key) or _same_key(m["identifier"], key)), None)
+            if hit:
+                self.current = hit["identifier"]
+                return hit["identifier"]
+            if ident and any(m["identifier"] == ident for m in loaded):  # kimlik başka modelde kalmış
+                run_lms("unload", ident, timeout=60)
+                self.own.discard(ident)
+            args = ["load", key, "-y"]
+            if ident:
+                args += ["--identifier", ident]
+            if "context_length" in load_opts:
+                args += ["--context-length", str(load_opts["context_length"])]
+            if "gpu" in load_opts:
+                args += ["--gpu", str(load_opts["gpu"])]
+            if "parallel" in load_opts:
+                args += ["--parallel", str(load_opts["parallel"])]
+            if "ttl" in load_opts:
+                args += ["--ttl", str(load_opts["ttl"])]
+            timeout = float(config.get("lmstudio.load_timeout_s", 300))
+            log.info("LM Studio yükleme (%s): %s", role, " ".join(args))
+            code, out = run_lms(*args, timeout=timeout)
+            if code != 0 and self.own:  # bellek yetmedi: yalnız kendi yüklediklerimizi boşalt, tekrar dene
+                self.release_own()
+                code, out = run_lms(*args, timeout=timeout)
             if code != 0:
                 raise RuntimeError(f"Model yüklenemedi ({key}): {out[-400:]}")
-            self.current = key
-            return key
+            got = ident
+            if not got:
+                after = loaded_info()
+                got = next((m["identifier"] for m in after if _same_key(m["key"], key)), key)
+            self.own.add(got)
+            self.current = got
+            return got
+
+    def release_own(self):
+        """Yalnız bu programın yüklediği modelleri boşaltır (render, SolidWorks bellek uyarısı)."""
+        with self._lock:
+            for ident in list(self.own):
+                run_lms("unload", ident, timeout=60)
+            self.own.clear()
+            self.current = None
 
     def unload_all(self):
+        """Kullanıcı 'Modelleri boşalt' dediğinde: LM Studio'daki bütün modeller."""
         with self._lock:
             run_lms("unload", "--all", timeout=60)
+            self.own.clear()
             self.current = None
 
 
@@ -260,15 +381,8 @@ def client():
 
 
 def model_id_for(role: str) -> str:
-    """Yüklü modelin API kimliği (`lms load` sonrası genelde anahtarın @ öncesi kısmı)."""
-    key = VRAM.ensure(role)
-    loaded = loaded_models()
-    base = key.split("@")[0].lower()
-    for m in loaded:
-        if m and (m.lower() == key.lower() or m.lower().startswith(base.split("/")[-1])
-                  or base in m.lower()):
-            return m
-    return key
+    """Rolün LM Studio API kimliği (yüklü kopyanın identifier'ı)."""
+    return VRAM.ensure(role)
 
 
 def chat(role: str, messages: list[dict], tools: list[dict] | None = None, tier: str | None = None, **kw) -> Any:
@@ -282,17 +396,25 @@ def chat(role: str, messages: list[dict], tools: list[dict] | None = None, tier:
                 if not server_up():  # yerel model de yoksa hata kullanıcıya gider
                     raise
                 log.warning("bulut kotası dolu; yerel modele geçildi")
+    prof = profile(role)
     mid = model_id_for(role)
     params: dict[str, Any] = {
         "model": mid, "messages": messages,
         "temperature": kw.pop("temperature", config.get("models.temperature", 0.2)),
         "max_tokens": kw.pop("max_tokens", config.get("models.max_tokens", 2048)),
     }
+    # ajan profilinde kullanıcının verdiği değerler program varsayılanlarından önce gelir
+    for k in ("temperature", "max_tokens", "top_p"):
+        if prof.get(k) not in (None, ""):
+            params[k] = prof[k]
+    extra = {k: prof[k] for k in ("top_k", "repeat_penalty") if prof.get(k) not in (None, "")}
+    if extra:
+        params["extra_body"] = extra
     if tools:
         params["tools"] = tools
         params["tool_choice"] = "auto"
-    eff = config.get("models.reasoning_effort", "none")
-    if eff and "reasoning_effort" not in kw:
+    eff = prof.get("reasoning_effort") or config.get("models.reasoning_effort", "none")
+    if eff and eff != "model" and "reasoning_effort" not in kw:
         params["reasoning_effort"] = eff
     params.update(kw)
     return client().chat.completions.create(**params)

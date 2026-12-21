@@ -29,7 +29,13 @@ PROVIDERS = {
     "openrouter": {"name": "OpenRouter", "base_url": "https://openrouter.ai/api/v1",
                    "defaults": {"fast": "google/gemini-2.5-flash-lite", "smart": "anthropic/claude-sonnet-5-5"}},
     "custom": {"name": "OpenAI uyumlu (özel adres)", "base_url": "", "defaults": {"fast": "", "smart": ""}},
+    "antigravity": {"name": "Google Antigravity (kendi hesabım, anahtarsız)", "base_url": "", "no_key": True,
+                    "defaults": {"fast": "", "smart": ""}},
 }
+
+
+def _no_key(prov: str | None) -> bool:
+    return bool(PROVIDERS.get(prov or "", {}).get("no_key"))
 
 _lock = threading.Lock()
 
@@ -64,7 +70,8 @@ def settings() -> dict:
             "model_fast": c.get("model_fast", ""), "model_smart": c.get("model_smart", ""),
             "fallback_models": ", ".join(c.get("fallback_models") or []),
             "exhausted": sorted(m for m, t in _EXHAUSTED.items() if t > time.time()),
-            "has_key": bool(c.get("api_key_enc")), "usage": usage()}
+            "has_key": bool(c.get("api_key_enc")) or _no_key(c.get("provider")), "usage": usage(),
+            "no_key": _no_key(c.get("provider"))}
 
 
 def save(body: dict) -> dict:
@@ -87,12 +94,14 @@ def save(body: dict) -> dict:
         c["mode"] = body["mode"]
     if body.get("api_key") and not had_key and c.get("mode", "local") == "local":
         c["mode"] = "auto"  # ilk kez anahtar girildiyse varsayılan: gerektiğinde bulut
+    if _no_key(prov) and body.get("provider") and c.get("mode", "local") == "local" and body.get("mode") is None:
+        c["mode"] = "auto"
     if body.get("api_key"):
         c["api_key_enc"] = _protect(body["api_key"].strip())
     if body.get("clear_key"):
         c.pop("api_key_enc", None)
     config.save(cfg)
-    if body.get("api_key") or body.get("auto_models"):
+    if body.get("api_key") or body.get("auto_models") or (_no_key(prov) and not (c.get("model_fast") or c.get("model_smart"))):
         try:
             picked = auto_models()
             c.update(picked)
@@ -116,6 +125,9 @@ def _cfg() -> dict:
 
 def available() -> bool:
     c = _cfg()
+    if _no_key(c.get("provider")):
+        from . import antigravity
+        return c.get("mode", "local") != "local" and bool(antigravity.find())
     return bool(c.get("provider") and c.get("api_key_enc") and c.get("mode", "local") != "local"
                 and (c.get("model_smart") or c.get("model_fast")))
 
@@ -136,9 +148,65 @@ def _ver(mid: str) -> tuple:
     return tuple(int(x) for x in re.findall(r"\d+", mid)[:4]) or (0,)
 
 
+_NON_CHAT = re.compile(r"embed|tts|audio|realtime|transcri|imagen|image-gen|dall|whisper|moderation|veo|aqa|"
+                       r"babbage|davinci|lyria|genie|banana", re.I)
+
+
+def models_for(prov: str, key: str = "", base_url: str = "") -> list[dict]:
+    """Verilen anahtarla (kaydetmeden) sağlayıcının sohbet modelleri: [{id, name}], güçlüden zayıfa.
+    Anahtar boşsa ve aynı sağlayıcı kayıtlıysa kayıtlı anahtar kullanılır."""
+    c = _cfg()
+    prov = prov or c.get("provider") or ""
+    if prov not in PROVIDERS:
+        raise ValueError("Önce sağlayıcı seçin")
+    if _no_key(prov):
+        from . import antigravity
+        return antigravity.models(refresh=True)
+    key = (key or "").strip() or (_unprotect(c.get("api_key_enc", "")) if c.get("provider") == prov else "")
+    if not key:
+        raise ValueError("API anahtarı girin")
+    base = (base_url or "").strip() or (c.get("base_url") if c.get("provider") == prov else "") or PROVIDERS[prov]["base_url"]
+    if not base:
+        raise ValueError("Bu sağlayıcı için adres girin")
+    out: list[dict] = []
+    if prov == "anthropic":
+        import httpx
+        after = None
+        for _ in range(10):
+            r = httpx.get("https://api.anthropic.com/v1/models", params={"limit": 100, **({"after_id": after} if after else {})},
+                          headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=30)
+            if r.status_code != 200:
+                raise RuntimeError(f"Anahtar reddedildi ({r.status_code}): {r.text[:200]}")
+            d = r.json()
+            out += [{"id": m["id"], "name": m.get("display_name") or m["id"]} for m in d.get("data", [])]
+            if not d.get("has_more"):
+                break
+            after = d.get("last_id")
+    else:
+        from openai import OpenAI
+        cl = OpenAI(base_url=base, api_key=key, timeout=30)
+        for m in cl.models.list().data:
+            mid = m.id.split("/", 1)[1] if prov == "gemini" and m.id.startswith("models/") else m.id
+            name = getattr(m, "display_name", None) or (getattr(m, "model_extra", None) or {}).get("display_name") or mid
+            out.append({"id": mid, "name": name})
+    out = [m for m in out if not _NON_CHAT.search(m["id"])]
+    seen, uniq = set(), []
+    def _order(mid: str) -> tuple:  # kararlı ana modeller önce, sürümü yüksek olan önce; önizleme/ajan sonra
+        side = bool(re.search(r"preview|agent|research|antigravity|exp|latest|customtools|computer", mid, re.I))
+        return (not side, not re.search(r"lite|nano|mini|haiku", mid, re.I), _ver(mid)[:2])
+    for m in sorted(out, key=lambda m: _order(m["id"]), reverse=True):
+        if m["id"] not in seen:
+            seen.add(m["id"])
+            uniq.append(m)
+    return uniq
+
+
 def list_models() -> list[str]:
     """Sağlayıcının sohbet modelleri (gömme, ses, görsel üretim vb. hariç), sıralı."""
     prov = _cfg().get("provider")
+    if _no_key(prov):
+        from . import antigravity
+        return [m["id"] for m in antigravity.models()]
     ids = [m.id for m in _client().models.list().data]
     ids = [i.split("/", 1)[1] if prov == "gemini" and i.startswith("models/") else i for i in ids]
     bad = re.compile(r"embed|tts|audio|realtime|transcri|image|dall|whisper|moderation|search|vision-preview|"
@@ -150,6 +218,9 @@ def auto_models() -> dict:
     """Sağlayıcının model listesinden ucuz (fast) ve güçlü (smart) model seçer."""
     prov = _cfg().get("provider")
     ids = list_models()
+    if _no_key(prov):
+        from . import antigravity
+        return antigravity.pick(ids)
 
     def best(pats: list[str]) -> str:
         for p in pats:
@@ -227,6 +298,13 @@ def chain(tier: str) -> list[str]:
 def probe_models(limit: int = 12) -> dict:
     """Anahtarın gerçekten kullanabildiği modelleri birer küçük istekle dener (her biri kotadan 1 istek).
     Çalışanları güçlüden zayıfa yedek listesine yazar."""
+    if _no_key(_cfg().get("provider")):
+        from . import antigravity
+        ids = [m["id"] for m in antigravity.models(refresh=True)]
+        cfg = config.load()
+        cfg.setdefault("cloud", {})["fallback_models"] = ids
+        config.save(cfg)
+        return {"results": {m: "ok" for m in ids}, "fallback_models": ids}
     ids = sorted(chat_models(), key=_rank, reverse=True)[:limit]
     res = {}
     for m in ids:
@@ -295,6 +373,15 @@ def chat(tier: str, messages: list[dict], tools: list[dict] | None = None, **kw)
 
 def _chat_one(model: str, messages: list[dict], tools: list[dict] | None, kw: dict) -> Any:
     c = _cfg()
+    if _no_key(c.get("provider")):
+        from . import antigravity
+        try:
+            resp = antigravity.chat(model, messages, tools, max_tokens=kw.get("max_tokens", 4096))
+        except antigravity.Unsupported as e:
+            raise QuotaExhausted(str(e)) from e  # çağıran yerel modele düşer
+        u = resp.usage
+        _add_usage(model or "antigravity", u.prompt_tokens, u.completion_tokens)
+        return resp
     params: dict[str, Any] = {"model": model, "messages": _clean(messages), "temperature": kw.pop("temperature", 0.2)}
     mt = kw.pop("max_tokens", 4096)
     if c.get("provider") == "openai":
@@ -352,6 +439,9 @@ def _add_usage(model: str, inp: int, out: int) -> None:
 
 
 def test() -> dict:
+    if _no_key(_cfg().get("provider")):
+        from . import antigravity
+        return antigravity.test()
     t = time.time()
     r = chat("fast", [{"role": "user", "content": "Sadece 'tamam' yaz."}], max_tokens=20)
     return {"ok": True, "model": r.model, "reply": (r.choices[0].message.content or "").strip()[:50],

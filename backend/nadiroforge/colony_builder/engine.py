@@ -175,7 +175,15 @@ class ColonyEngine:
             self.save(tree)
             return tree
         else:
-            top = _json_from(self._ask(ARCH_TOP.format(prompt=prompt, max_subs=max_subs), 1500)) or {}
+            top = _json_from(self._ask(ARCH_TOP.format(prompt=prompt, max_subs=max_subs), 4096)) or {}
+            if not (top.get("sub_assemblies") or []):
+                self._log("Mimar: üst plan boş döndü, tekrar isteniyor")
+                top = _json_from(self._ask(
+                    ARCH_TOP.format(prompt=prompt, max_subs=max_subs)
+                    + "\nÖNEMLİ: Açıklama veya düşünme yazma, doğrudan geçerli JSON döndür.", 4096
+                )) or {}
+            if not (top.get("sub_assemblies") or []):
+                raise RuntimeError("Mimar alt montaj listesi üretemedi (model geçerli JSON döndürmedi)")
             meta = {**(top.get("project_meta") or {}), "prompt": prompt, "status": "planning"}
             meta["name"] = name or meta.get("name") or "Proje"
             meta["slug"] = self.dir.name
@@ -344,6 +352,10 @@ class ColonyEngine:
     # ------------------------------------------------------------ 4) montajcı
     def assemble(self, force_place: bool = False) -> dict:
         tree = self.load()
+        if tree["project_meta"].get("mode") == "free":  # serbest tasarımda yerleşimi programın kendisi verir
+            step = tree["project_meta"].get("assembly_step")
+            return {"ok": bool(step and os.path.exists(step)), "step": step,
+                    **({} if step else {"error": "Montaj henüz üretilmedi: Devam et"})}
         missing = [n["id"] for n in tree["nodes"] if T.is_leaf(n) and not T.step_of(tree, n)]
         if len(missing) == sum(1 for n in tree["nodes"] if T.is_leaf(n)):
             return {"ok": False, "error": "Henüz hiçbir parça modellenmedi"}
@@ -447,12 +459,13 @@ def retry_node(tree_path: str | Path, nid: str) -> dict:
     return {"ok": True}
 
 
-def lmstudio_llm(tier: str | None = None) -> LLM:
-    """Uygulamanın yerel modeli (ya da ayarlıysa bulut). Her çağrı temiz bir oturumdur: geçmiş taşınmaz."""
+def lmstudio_llm(tier: str | None = None, role: str = "assembly") -> LLM:
+    """Uygulamanın yerel modeli (ya da ayarlıysa bulut). Her çağrı temiz bir oturumdur: geçmiş taşınmaz.
+    role: LM Studio'da hangi ajan profilinin modeli/ayarı kullanılacak (montaj, araştırma...)."""
     from .. import lmstudio
 
     def call(messages: list[dict], max_tokens: int) -> str:
-        r = lmstudio.chat("coder", messages, temperature=0.1, max_tokens=max_tokens, tier=tier)
+        r = lmstudio.chat(role, messages, temperature=0.1, max_tokens=max_tokens, tier=tier)
         txt = r.choices[0].message.content or ""
         import re
         return re.sub(r"<think>.*?</think>", "", txt, flags=re.S)

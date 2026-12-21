@@ -44,7 +44,7 @@ def sw_transform_data(v: list[float], world: list[list[float]] | None = None) ->
     return [*m, x / 1000, y / 1000, z / 1000, 1.0, 0.0, 0.0, 0.0]
 
 
-def build_in_solidworks(bridge, tree_path: str | Path, keep_open: bool = True) -> dict:
+def build_in_solidworks(bridge, tree_path: str | Path, keep_open: bool = True, parasolid: bool = False) -> dict:
     """bridge: sw_tools.BRIDGE. COM iş parçacığında çalışır."""
     tree_path = Path(tree_path)
     proj = tree_path.parent
@@ -148,6 +148,11 @@ def build_in_solidworks(bridge, tree_path: str | Path, keep_open: bool = True) -
             err = doc.SaveAs3(str(target), 0, 1)
             if err != 0:
                 errors.append(f"{a['id']}: montaj kaydedilemedi ({err})")
+            if parasolid and not a.get("parent_id"):  # SolidWorks'ün kendi çekirdeğinden Parasolid (.x_t) kopyası
+                xt = target.with_suffix(".x_t")
+                with contextlib.suppress(Exception):
+                    if doc.SaveAs3(str(xt), 0, 2) == 0 and xt.exists():
+                        made["__parasolid__"] = str(xt)
             for _, d, was in opened:
                 if was:
                     bridge._close(d)
@@ -163,6 +168,8 @@ def build_in_solidworks(bridge, tree_path: str | Path, keep_open: bool = True) -
                 d = sw.GetOpenDocumentByName(path)
                 if d is not None and qi(d, "IModelDoc2").Visible:
                     bridge._close(qi(d, "IModelDoc2"))
-        return {"ok": not errors, "assembly": top, "parts": len(parts), "sub_assemblies": len(made), "errors": errors[:30]}
+        xt = made.pop("__parasolid__", "")
+        return {"ok": not errors, "assembly": top, "parts": len(parts), "sub_assemblies": len(made), "errors": errors[:30],
+                "parasolid": xt}
 
     return bridge.call(work, timeout=3600)

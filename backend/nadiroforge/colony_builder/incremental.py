@@ -584,7 +584,7 @@ def list_parts(tree: dict, llm: LLM, sub: dict, max_parts: int = 20) -> list[dic
         sub_desc=sub.get("description", ""), max_parts=max_parts,
         cards=K.cards_for(meta.get("prompt"), sub.get("name"), sub.get("description")),
         existing="\n".join(f"- {x['id']} {x.get('name')} ({(x.get('spec') or {}).get('qty', 1)} adet)"
-                           for x in tree["nodes"] if T.is_leaf(x)) or "(yok)")}], 2500))
+                           for x in tree["nodes"] if T.is_leaf(x)) or "(yok)")}], 4096))
     seen = {_key(x.get("name")) for x in tree["nodes"] if T.is_leaf(x)}
     out = []
     for i, p in enumerate(got.get("parts") or [], 1):
@@ -648,7 +648,7 @@ def design_part(tree: dict, n: dict, llm: LLM, log: Callable[[str], None], round
     best = None
     for r in range(rounds):
         try:
-            txt = llm(msgs, 2000)
+            txt = llm(msgs, 4096)
         except Exception as e:  # noqa: BLE001
             if _quota(e):
                 raise QuotaError(str(e)[:200]) from e

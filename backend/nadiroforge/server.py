@@ -213,9 +213,27 @@ def set_models(body: dict):
     return {"ok": True, "models": cfg["models"]}
 
 
+@app.get("/api/lmstudio/profiles")
+def lm_profiles():
+    """Ajan başına LM Studio ayarları (boş alan = LM Studio'nun kendi ayarı, program dokunmaz)."""
+    profs = config.get("lmstudio.profiles") or {}
+    up = lmstudio.server_up()
+    return {"agents": [{"role": r, "title": a["title"], "own": profs.get(r) or {},
+                        "model": lmstudio.profile(r).get("model", ""), "from": lmstudio.profile(r).get("role")}
+                       for r, a in lmstudio.AGENTS.items() if not a.get("hidden")],
+            "loaded": lmstudio.loaded_info() if up else [], "server": up}
+
+
+@app.post("/api/lmstudio/profiles/{role}")
+def lm_profile_save(role: str, body: dict):
+    if role not in lmstudio.AGENTS:
+        return {"ok": False, "error": "Bilinmeyen ajan"}
+    return {"ok": True, "profile": lmstudio.save_profile(role, body)}
+
+
 @app.get("/api/agent/settings")
 def agent_settings():
-    return {"deep_thinking": bool(config.get("agent.deep_thinking", False)),
+    return {"deep_thinking": bool(config.get("agent.deep_thinking", False)), "web_research": bool(config.get("research.enabled", True)),
             "visual_check": bool(config.get("photo.visual_check", False))}
 
 
@@ -224,6 +242,8 @@ def set_agent_settings(body: dict):
     cfg = config.load()
     if "deep_thinking" in body:
         cfg["agent"]["deep_thinking"] = bool(body["deep_thinking"])
+    if "web_research" in body:
+        cfg.setdefault("research", {})["enabled"] = bool(body["web_research"])
     if "visual_check" in body:
         cfg.setdefault("photo", {})["visual_check"] = bool(body["visual_check"])
     config.save(cfg)
@@ -254,6 +274,40 @@ def cloud_models():
         return {"ok": True, "models": cloud.list_models()}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)[:300]}
+
+
+@app.post("/api/cloud/models_for_key")
+def cloud_models_for_key(body: dict):
+    """Anahtar girilir girilmez (kaydetmeden) o anahtarın kullanabileceği modeller."""
+    from . import cloud
+    try:
+        return {"ok": True, "models": cloud.models_for(body.get("provider") or "", body.get("api_key") or "",
+                                                      body.get("base_url") or "")}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:300]}
+
+
+@app.get("/api/antigravity")
+def antigravity_status():
+    from . import antigravity
+    return antigravity.status()
+
+
+@app.post("/api/antigravity/{action}")
+def antigravity_action(action: str):
+    from . import antigravity
+    try:
+        if action == "login":
+            return antigravity.login()
+        if action == "install":
+            return antigravity.install()
+        if action == "models":
+            return {"ok": True, "models": antigravity.models(refresh=True)}
+        if action == "test":
+            return antigravity.test()
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:300]}
+    return {"ok": False, "error": "Bilinmeyen işlem"}
 
 
 @app.post("/api/ui-lang")
@@ -360,7 +414,7 @@ def render_start(body: dict):
         opts["angles"] = [str(a) for a in body["angles"]][:12]
     if isinstance(body.get("materials"), dict):
         opts["materials"] = body["materials"]
-    job = JOBS.start("Render", lambda p: studio.render(BRIDGE, opts, p, free_vram=lmstudio.VRAM.unload_all),
+    job = JOBS.start("Render", lambda p: studio.render(BRIDGE, opts, p, free_vram=lmstudio.VRAM.release_own),
                      "render", progress=True)
     return {"ok": True, "job": job}
 
@@ -482,11 +536,18 @@ def _colony_dir(slug: str):
     return d
 
 
-def _colony_start(slug: str, d, fn_name: str, prompt: str = "", name: str = "", demo: bool = False):
+def _colony_start(slug: str, d, fn_name: str, prompt: str = "", name: str = "", demo: bool = False,
+                  mode: str = "", engine: str = ""):
     from .colony_builder import ColonyEngine, lmstudio_llm
     from .colony_builder.examples import FakeLLM
     if slug in COLONY:
         return {"ok": False, "error": "Bu proje zaten çalışıyor"}
+    if not mode and (d / "project_tree.json").exists():
+        from .colony_builder import tree as CT
+        meta = CT.load(d / "project_tree.json")["project_meta"]
+        mode, engine = meta.get("mode", ""), engine or meta.get("engine", "")
+    if mode == "free" and not demo:
+        return _free_start(slug, d, fn_name, prompt, name, engine or "cadquery")
     eng = ColonyEngine(d, llm=FakeLLM() if demo else lmstudio_llm("smart"), emit=HUB.emit)  # bulut seçiliyse planı güçlü model yapar, yoksa yerel
     if not demo:
         eng.place_llm = lmstudio_llm("smart")  # yerleşim aritmetiği: bulut ayarlıysa güçlü model
@@ -515,6 +576,54 @@ def _colony_start(slug: str, d, fn_name: str, prompt: str = "", name: str = "", 
     titles = {"run": "Büyük montaj", "resume": "Büyük montaj (devam)", "assemble": "Montaj birleştirme",
               "solidworks": "SolidWorks'e aktarım", "place": "Montaj yerleşimi"}
     job = JOBS.start(titles.get(fn_name, "Koloni"), run, source="colony")
+    return {"ok": True, "slug": slug, "job": job}
+
+
+def _free_start(slug: str, d, fn_name: str, prompt: str, name: str, engine: str):
+    """Serbest tasarım: model ürünü kurallar içinde kendisi kurgular; program denetler, düzeltir."""
+    from .colony_builder import ColonyEngine, lmstudio_llm
+    from .colony_builder import free_design as FD
+    from .colony_builder import tree as CT
+    from .colony_builder.engine import cad_python, worker_script
+    if not (d / "project_tree.json").exists():  # arayüz projeyi hemen görsün
+        FD.write_tree(d, {"name": name or prompt[:40], "slug": slug, "prompt": prompt, "mode": "free",
+                          "engine": engine, "status": "planning", "created": CT.now()}, {"parts": []})
+    eng = ColonyEngine(d, llm=lmstudio_llm("smart"), emit=HUB.emit)
+    COLONY[slug] = eng
+    log = eng._log
+
+    def run(_p=None):
+        try:
+            tp = d / "project_tree.json"
+            meta = CT.load(tp)["project_meta"] if tp.exists() else {}
+            res: dict = {"ok": True}
+            if fn_name in ("run", "resume") or not meta.get("assembly_step"):
+                res = FD.design(d, prompt or meta.get("prompt", ""), eng.llm, cad_python(), worker_script("free_asm.py"),
+                                log, name=name or meta.get("name", ""), research_llm=lmstudio_llm("fast", role="research"),
+                                engine=engine, should_stop=eng.pause.is_set,
+                                rounds=int(config.get("colony.free_rounds", 4)))
+                eng.emit({"type": "colony", "project": slug, "status": CT.load(tp)["project_meta"].get("status")})
+            want_sw = fn_name == "solidworks" or (fn_name in ("run", "resume") and engine == "solidworks")
+            if want_sw and CT.load(tp)["project_meta"].get("assembly_step"):
+                from .colony_builder.sw_bridge import build_in_solidworks
+                log("🛠 SolidWorks'te montaj kuruluyor (Parasolid gövdeler, sabitlenmiş bileşenler)")
+                sw = build_in_solidworks(BRIDGE, tp, parasolid=True)
+                t = CT.load(tp)
+                t["project_meta"]["sw_assembly"] = sw.get("assembly")
+                t["project_meta"]["parasolid"] = sw.get("parasolid")
+                CT.save(t, tp)
+                for e in sw.get("errors") or []:
+                    log("SolidWorks: " + e)
+                return {**res, "solidworks": sw}
+            if fn_name in ("assemble", "place"):
+                return eng.assemble()
+            return {k: v for k, v in res.items() if k != "tree"}
+        finally:
+            COLONY.pop(slug, None)
+            HUB.emit({"type": "colony", "project": slug, "running": False})
+    titles = {"run": "Serbest montaj tasarımı", "resume": "Serbest montaj (devam)", "solidworks": "SolidWorks montajı",
+              "assemble": "Montaj STEP'i", "place": "Montaj STEP'i"}
+    job = JOBS.start(titles.get(fn_name, "Serbest montaj"), run, source="colony")
     return {"ok": True, "slug": slug, "job": job}
 
 
@@ -557,7 +666,9 @@ def colony_new(body: dict):
         return {"ok": False, "error": "Ürünü tarif edin"}
     name = str(body.get("name") or "").strip() or (prompt[:40] if not demo else "Örnek rulmanlı yatak")
     d = new_project_dir(name)
-    return _colony_start(d.name, d, "run", prompt, name, demo)
+    mode = "free" if body.get("mode", "free") == "free" and not demo else "steps"
+    engine = "solidworks" if body.get("engine") == "solidworks" else "cadquery"
+    return _colony_start(d.name, d, "run", prompt, name, demo, mode=mode, engine=engine)
 
 
 @app.get("/api/colony/{slug}")

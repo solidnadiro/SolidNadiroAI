@@ -26,10 +26,21 @@
       </div>
       <div id="cl-form" class="cl-form hidden">
         <textarea id="cl-prompt" rows="3" placeholder="Ürünü tarif edin: ör. 3 m konveyör bant sistemi, 400 mm bant, tamburlar, rulmanlı yataklar, şase"></textarea>
+        <div class="cl-opts">
+          <div class="seg" id="cl-mode">
+            <input type="radio" name="cl-mode" id="cl-mode-free" value="free" checked><label for="cl-mode-free">Serbest tasarım</label>
+            <input type="radio" name="cl-mode" id="cl-mode-steps" value="steps"><label for="cl-mode-steps">Adım adım</label>
+          </div>
+          <label class="cl-eng">Montaj motoru <select id="cl-engine">
+            <option value="cadquery">CadQuery STEP (önerilen)</option>
+            <option value="solidworks">SolidWorks (Parasolid)</option>
+          </select></label>
+        </div>
+        <p class="muted" id="cl-mode-hint"></p>
         <div class="row"><input id="cl-name" placeholder="Proje adı (isteğe bağlı)">
           <button class="primary" id="cl-start">Ağacı çıkar ve başla</button>
           <button class="ghost" id="cl-demo" title="Model kullanmadan örnek projeyi kurar">Örnek proje</button></div>
-        <p class="muted">Önce ürün ağacı ve ortak iskelet çıkarılır. Sonra parçalar adım adım yerleştirilir: her parça yalnız bağlandığı komşularını görür, program delik hizasını ve çakışmayı denetler, sorun varsa o parça düzeltilir. Masa, tezgâh, platform gibi çerçeveler mühendislik kurallarıyla kurulur. Standart parçalar (cıvata, pul, rulman, mil) şablondan çizilir. Yarıda kalırsa kaldığı yerden devam eder.</p>
+        <p class="muted cl-steps-desc hidden">Önce ürün ağacı ve ortak iskelet çıkarılır. Sonra parçalar adım adım yerleştirilir: her parça yalnız bağlandığı komşularını görür, program delik hizasını ve çakışmayı denetler, sorun varsa o parça düzeltilir. Masa, tezgâh, platform gibi çerçeveler mühendislik kurallarıyla kurulur. Standart parçalar (cıvata, pul, rulman, mil) şablondan çizilir. Yarıda kalırsa kaldığı yerden devam eder.</p>
         <p class="beta-note">Deneysel özellik. Yerel modelle (LM Studio) çalışmak verimsizdir; yalnız küçük projeler için uygundur. Büyük projelerde Ayarlar'dan bulut modeli seçin.</p>
       </div>
       <div id="cl-body" class="cl-body"><p class="muted">Bir proje seçin ya da yeni bir tane başlatın.</p></div>`;
@@ -44,12 +55,32 @@
     $("#cl-new").onclick = () => $("#cl-form").classList.toggle("hidden");
     $("#cl-proj").onchange = (e) => { ST.slug = e.target.value; localStorage.setItem("nf.colony.slug", ST.slug); refresh(); };
     const start = async (demo) => {
-      const r = await post("/api/colony/new", { prompt: $("#cl-prompt").value, name: $("#cl-name").value, demo }).catch(failed);
+      const mode = $("input[name=cl-mode]:checked")?.value || "free";
+      localStorage.setItem("nf.colony.mode", mode); localStorage.setItem("nf.colony.engine", $("#cl-engine").value);
+      const r = await post("/api/colony/new", { prompt: $("#cl-prompt").value, name: $("#cl-name").value, demo,
+        mode, engine: $("#cl-engine").value }).catch(failed);
       if (!r.ok) { if (r.need_env) envCheck(); return toast(esc(r.error), "err"); }
       ST.slug = r.slug; localStorage.setItem("nf.colony.slug", ST.slug);
       $("#cl-form").classList.add("hidden"); $("#cl-prompt").value = "";
       await loadProjects(); refresh();
     };
+    const HINT = {
+      free: "Model ürünü kurallar içinde kendisi kurgular: parçaları, ölçüleri ve yerleşimi tek bir CadQuery programı olarak yazar. Program çakışmayı ve havada kalan parçayı denetler, sorun varsa model düzeltir. Açıksa internetten hazır parça ölçüleri araştırılır. Güçlü model ve geniş bağlam (en az 32K) önerilir.",
+      steps: "Eski yol: ürün ağacı çıkarılır, parçalar tek tek şablon ve kurallarla yerleştirilir.",
+    };
+    const ENG = { cadquery: "Sonuç renkli tek STEP; SolidWorks'te açılabilir.", solidworks: "Sonuç ayrıca SolidWorks'te gerçek montaj olarak kurulur (her parça SLDPRT, Parasolid .x_t kopyası). SolidWorks açık olmalı." };
+    const syncMode = () => {
+      const m = $("input[name=cl-mode]:checked")?.value || "free";
+      $("#cl-mode-hint").textContent = HINT[m] + " " + ENG[$("#cl-engine").value];
+      $(".cl-steps-desc").classList.toggle("hidden", m !== "steps");
+      $("#cl-start").textContent = m === "free" ? "Tasarla ve başla" : "Ağacı çıkar ve başla";
+    };
+    const savedMode = localStorage.getItem("nf.colony.mode"), savedEng = localStorage.getItem("nf.colony.engine");
+    if (savedMode) { const r0 = $("#cl-mode-" + savedMode); if (r0) r0.checked = true; }
+    if (savedEng) $("#cl-engine").value = savedEng;
+    $$("input[name=cl-mode]").forEach((r0) => r0.onchange = syncMode);
+    $("#cl-engine").onchange = syncMode;
+    syncMode();
     $("#cl-start").onclick = () => start(false);
     $("#cl-demo").onclick = () => start(true);
     return el;
@@ -98,6 +129,7 @@
         ${d.meta.assembly_step ? outBox({ step: d.meta.assembly_step }) : ""}
         ${(d.meta.assembly_missing || []).length ? `<p class="muted">Montaj STEP'inde olmayan parçalar: ${esc(d.meta.assembly_missing.join(", "))}</p>` : ""}
         ${d.meta.last_error ? `<p class="bad">${esc(d.meta.last_error)}</p>` : ""}
+        ${d.meta.mode === "free" ? freeBox(d.meta) : ""}
       </div>
       <div class="cl-tree">${rows}</div>`;
     const act = (a, body) => async () => {
@@ -112,6 +144,18 @@
     $("#cl-sw") && ($("#cl-sw").onclick = act("solidworks"));
     $("#cl-open").onclick = act("open");
     $$(".cl-retry").forEach((b) => b.onclick = act("retry", { node: b.dataset.id }));
+  }
+
+  function freeBox(meta) {
+    const rep = meta.free_report || {};
+    const crit = rep.critical || [], warn = rep.warnings || [];
+    return `<div class="cl-free">
+      <div class="muted">Serbest tasarım · motor: ${meta.engine === "solidworks" ? "SolidWorks (Parasolid)" : "CadQuery STEP"}${meta.size_mm ? " · boyut " + fmt(meta.size_mm) + " mm" : ""}</div>
+      ${crit.length ? `<details open><summary class="bad">${crit.length} kritik sorun (Devam et ile model düzeltir)</summary><ul>${crit.slice(0, 12).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details>` : (meta.assembly_step ? `<div class="ok">Denetim temiz: çakışma ve havada parça yok</div>` : "")}
+      ${warn.length ? `<details><summary>${warn.length} uyarı</summary><ul>${warn.slice(0, 12).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details>` : ""}
+      ${(meta.research_sources || []).length ? `<details><summary>İnternet araştırması: ${meta.research_sources.length} kaynak</summary><ul>${meta.research_sources.slice(0, 12).map((u) => `<li><code>${esc(u)}</code></li>`).join("")}</ul></details>` : ""}
+      ${meta.sw_assembly ? `<div class="muted">SolidWorks montajı: <code>${esc(meta.sw_assembly)}</code>${meta.parasolid ? ` · Parasolid: <code>${esc(meta.parasolid)}</code>` : ""}</div>` : ""}
+    </div>`;
   }
 
   async function refresh() {

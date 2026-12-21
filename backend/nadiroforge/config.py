@@ -19,6 +19,8 @@ DEFAULTS: dict[str, Any] = {
         "gpu_offload": "max",
         "load_timeout_s": 300,
         "request_timeout_s": 900,
+        "profiles": {},  # ajan -> {model, context_length, gpu, temperature, max_tokens, ...}; boş = LM Studio ayarı
+        "reuse_loaded": True,  # model LM Studio'da zaten yüklüyse yeniden yükleme (kullanıcı ayarları korunur)
     },
     "models": {
         # LM Studio model anahtarları (`lms ls` çıktısındaki ad)

@@ -138,7 +138,8 @@ def auto_preset(look: dict, material: str = "") -> tuple[str, list[float] | None
 
 
 def catalog() -> dict:
-    return {"textures": {k: {"title": t, "desc": d} for k, (t, d) in TEXTURES.items()}, "groups": GROUPS, "presets": {k: {"title": t, "group": g, "color": list(c), "colorable": cc}
+    return {"see_styles": {k: {"title": t, "desc": d} for k, (t, d) in SEE_STYLES.items()},
+            "textures": {k: {"title": t, "desc": d} for k, (t, d) in TEXTURES.items()}, "groups": GROUPS, "presets": {k: {"title": t, "group": g, "color": list(c), "colorable": cc}
                                          for k, (t, g, c, cc) in PRESETS.items()}}
 
 
@@ -162,6 +163,9 @@ def resolve(auto: dict, override: dict | None) -> dict:
     if not PRESETS[pid][3]:
         color = list(PRESETS[pid][2])
     out = {"preset": pid, "color": [round(float(x), 4) for x in color]}
+    see = see_through(o)
+    if see:
+        out.update(see)
     tex = o.get("texture")
     if tex in TEXTURES and tex != "none":
         if tex == "image" and not str(o.get("image") or "").strip():
@@ -174,6 +178,26 @@ def resolve(auto: dict, override: dict | None) -> dict:
         if tex == "image":
             out["image"] = str(o["image"])
     return out
+
+
+# Parça saydamlığı: herhangi bir malzemenin üstüne eklenir. transp 0 = opak, 0.95 = neredeyse görünmez.
+SEE_STYLES = {
+    "ghost": ("Hayalet (X-ray)", "Kenarlar belirgin kalır, içindeki parçalar görünür"),
+    "glass": ("Cam gibi", "Rengini koruyan berrak, kırılmalı saydamlık"),
+    "frosted": ("Buzlu cam", "Yumuşak dağıtan, mat saydamlık"),
+}
+
+
+def see_through(o: dict) -> dict:
+    """Kullanıcı seçiminden {transp, see} (saydamlık yoksa boş)."""
+    try:
+        t = float(o.get("transp") or 0)
+    except (TypeError, ValueError):
+        t = 0.0
+    if t <= 0.01:
+        return {}
+    style = o.get("see") if o.get("see") in SEE_STYLES else "ghost"
+    return {"transp": round(min(0.95, max(0.05, t)), 3), "see": style}
 
 
 def hex_to_rgb(h: str) -> list[float]:

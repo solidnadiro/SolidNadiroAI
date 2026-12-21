@@ -445,7 +445,7 @@ class Agent:
                     "note": "İşlem önizlemesi kullanıcıya gösterildi; onaylanınca otomatik çalışır. Aynı aracı TEKRAR "
                             "çağırma, kısa özetle bitir."}
         if name in HEAVY_TOOLS and free_commit_gb() < 6:
-            lmstudio.VRAM.unload_all()  # SolidWorks "bellek kritik" uyarısıyla durmasın
+            lmstudio.VRAM.release_own()  # SolidWorks "bellek kritik" uyarısıyla durmasın
             self.emit({"type": "log", "text": "Bellek düşük: dil modeli bu iş için geçici olarak boşaltıldı."})
         tr = getattr(self, "tracker", None)
         if tr:

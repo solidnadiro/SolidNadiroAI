@@ -38,8 +38,20 @@ PROFILES = [(30, 2), (40, 3), (50, 3), (60, 4), (80, 4), (100, 5)]
 STD_LEN = [12, 16, 20, 25, 30, 35, 40, 45, 50, 60]
 
 
+_MECHANISM = (
+    r"\b(teleskop\w*|telescop\w*|kademeli|3-stage|2-stage|stage|sit-stand|sit stand|"
+    r"asansör\w*|asansor\w*|motor\w*|aktüatör\w*|aktuator\w*|actuator\w*|lineer|linear|"
+    r"elektrik\w*|electric\w*|pnömatik|pnomatik|hidrolik|hydraulic|kayar|sürgülü|surgulu|"
+    r"raylı|rayli|katlan\w*|fold\w*|hareketli|mekanizma|mechanism|eklemli|kollu|döner|doner|"
+    r"konveyör|konveyor|conveyor|cnc)\b"
+)
+
+
 def applies(prompt: str) -> bool:
-    return bool(re.search(_WORDS, (prompt or "").lower()))
+    low = (prompt or "").lower()
+    if re.search(_MECHANISM, low):
+        return False
+    return bool(re.search(_WORDS, low))
 
 
 def _num(v, lo, hi, default):
