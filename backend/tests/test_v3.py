@@ -147,3 +147,24 @@ def test_free_asm_worker(tmp_path):
                         str(bad), str(tmp_path / "o2")], capture_output=True, text=True, encoding="utf-8", timeout=120)
     res = json.loads(next(ln for ln in p.stdout.splitlines() if ln.startswith("@@JSON"))[6:])
     assert not res["ok"] and "İzin verilmeyen import" in res["error"]
+
+
+def test_antigravity_tab_separated_models(monkeypatch):
+    """agy 1.6 'models' çıktısı sekme ayraçlı ve önünde 'Fetching…' satırı olabilir."""
+    from nadiroforge import antigravity as ag
+    out = "gemini-4-neon-high\tGemini Neon (High)\ngemini-4-hydrogen-low\tGemini Hydrogen (Low)\nclaude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)\n"
+    monkeypatch.setattr(ag, "_run", lambda args, **k: (0, out, "Fetching available models...\n"))
+    monkeypatch.setattr(ag, "_models_cache", (0.0, []))
+    ids = [m["id"] for m in ag.models(refresh=True)]
+    assert ids == ["gemini-4-neon-high", "gemini-4-hydrogen-low", "claude-sonnet-5-5-high"]
+    assert ag.pick(ids) == {"model_fast": "gemini-4-hydrogen-low", "model_smart": "gemini-4-neon-high"}
+
+
+def test_cloud_key_problem_and_friendly_error():
+    from nadiroforge import cloud
+    assert "proje kimliği" in cloud.key_problem("gemini", "gen-lang-client-0123456789")
+    assert cloud.key_problem("gemini", "AIza" + "x" * 35) == ""
+    assert cloud.key_problem("antigravity", "") == ""
+    assert "geçersiz" in cloud.friendly_error(RuntimeError("Error code: 400 - Please pass a valid API key"))
+    with pytest.raises(ValueError, match="proje kimliği"):
+        cloud.models_for("gemini", "gen-lang-client-0123456789")

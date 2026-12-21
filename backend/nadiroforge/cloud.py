@@ -74,12 +74,37 @@ def settings() -> dict:
             "no_key": _no_key(c.get("provider"))}
 
 
+def key_problem(prov: str, key: str) -> str:
+    """Yanlış yere yapıştırılmış anahtarı Google'a gitmeden yakalar (boşsa sorun yok)."""
+    k = (key or "").strip()
+    if not k or _no_key(prov):
+        return ""
+    if re.fullmatch(r"(projects/)?gen-lang-client-\d+", k):
+        return ("Bu bir Google Cloud proje kimliği (ör. gen-lang-client-…), API anahtarı değil. "
+                "aistudio.google.com/apikey sayfasında anahtarın yanındaki kopyala düğmesiyle anahtarın kendisini alın "
+                "(genelde AIza… ile başlar).")
+    if len(k) < 20 or re.search(r"\s", k):
+        return "Anahtar eksik ya da bozuk görünüyor; tamamını boşluksuz yapıştırın."
+    return ""
+
+
+def friendly_error(e: Exception) -> str:
+    """Sağlayıcıların İngilizce anahtar hatalarını anlaşılır Türkçeye çevirir."""
+    t = str(e)
+    if re.search(r"valid API key|API key not valid|invalid.?api.?key|incorrect api key|authentication|401|403", t, re.I):
+        return "Kayıtlı API anahtarı geçersiz (sağlayıcı reddetti). Anahtarı yeniden kopyalayıp yapıştırın ve Kaydet'e basın."
+    return t
+
+
 def save(body: dict) -> dict:
     cfg = config.load()
     c = cfg.setdefault("cloud", {})
     prov = body.get("provider", c.get("provider", ""))
     if prov and prov not in PROVIDERS:
         raise ValueError("Bilinmeyen sağlayıcı")
+    bad = key_problem(prov, body.get("api_key") or "")
+    if bad:
+        raise ValueError(bad)
     c["provider"] = prov
     if "base_url" in body:
         c["base_url"] = (body.get("base_url") or "").strip()
@@ -162,9 +187,13 @@ def models_for(prov: str, key: str = "", base_url: str = "") -> list[dict]:
     if _no_key(prov):
         from . import antigravity
         return antigravity.models(refresh=True)
-    key = (key or "").strip() or (_unprotect(c.get("api_key_enc", "")) if c.get("provider") == prov else "")
+    typed = (key or "").strip()
+    key = typed or (_unprotect(c.get("api_key_enc", "")) if c.get("provider") == prov else "")
     if not key:
         raise ValueError("API anahtarı girin")
+    bad = key_problem(prov, key)
+    if bad:
+        raise ValueError(bad if typed else "Kayıtlı anahtar: " + bad)
     base = (base_url or "").strip() or (c.get("base_url") if c.get("provider") == prov else "") or PROVIDERS[prov]["base_url"]
     if not base:
         raise ValueError("Bu sağlayıcı için adres girin")

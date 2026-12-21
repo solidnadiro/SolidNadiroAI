@@ -48,7 +48,7 @@ def _run(args: list[str], timeout: float = 60, cwd: str | None = None) -> tuple[
     if not exe:
         return 127, "", "Antigravity CLI (agy) bulunamadı"
     try:
-        p = subprocess.run([exe, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+        p = subprocess.run([exe, *args], capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
                            timeout=timeout, cwd=cwd, creationflags=_NOWIN,
                            env={**os.environ, "NO_COLOR": "1", "PYTHONIOENCODING": "utf-8"})
         return p.returncode, p.stdout or "", p.stderr or ""
@@ -106,7 +106,7 @@ def models(refresh: bool = False) -> list[dict]:
         return cached
     found = []
     for line in out.splitlines():
-        m = re.match(r"^\s*([a-z0-9][a-z0-9._\-]*[a-z0-9])\s{2,}(.+?)\s*$", line, re.I)
+        m = re.match(r"^\s*([a-z0-9][a-z0-9._\-]*[a-z0-9])(?:\t+|\s{2,})(.+?)\s*$", line, re.I)  # agy 1.6: sekme ayraçlı
         if m and "-" in m.group(1):
             found.append({"id": m.group(1), "name": m.group(2)})
     _models_cache = (time.time(), found)
@@ -118,7 +118,8 @@ def pick(ids: list[str]) -> dict:
     if not ids:
         return {"model_fast": "", "model_smart": ""}
     smart = next((i for i in ids if re.search(r"-high$", i)), ids[0])
-    fast = next((i for i in ids if re.search(r"flash|hydrogen|medium|low", i)), ids[-1])
+    fast = next((i for pat in (r"flash", r"hydrogen-(medium|low)", r"hydrogen", r"-medium$", r"-low$")
+                 for i in ids if re.search(pat, i)), ids[-1])
     return {"model_fast": fast, "model_smart": smart}
 
 

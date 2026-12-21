@@ -273,7 +273,7 @@ def cloud_models():
     try:
         return {"ok": True, "models": cloud.list_models()}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": str(e)[:300]}
+        return {"ok": False, "error": cloud.friendly_error(e)[:300]}
 
 
 @app.post("/api/cloud/models_for_key")
@@ -284,7 +284,7 @@ def cloud_models_for_key(body: dict):
         return {"ok": True, "models": cloud.models_for(body.get("provider") or "", body.get("api_key") or "",
                                                       body.get("base_url") or "")}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": str(e)[:300]}
+        return {"ok": False, "error": cloud.friendly_error(e)[:300]}
 
 
 @app.get("/api/antigravity")
@@ -327,7 +327,7 @@ def cloud_probe():
     try:
         return {"ok": True, **cloud.probe_models()}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": str(e)[:300]}
+        return {"ok": False, "error": cloud.friendly_error(e)[:300]}
 
 
 @app.post("/api/cloud/test")
@@ -336,7 +336,7 @@ def cloud_test():
     try:
         return cloud.test()
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": str(e)[:400]}
+        return {"ok": False, "error": cloud.friendly_error(e)[:400]}
 
 
 @app.post("/api/lmstudio/start")
