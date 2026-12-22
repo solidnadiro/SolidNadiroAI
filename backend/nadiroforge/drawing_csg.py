@@ -98,8 +98,41 @@ def _ranges(items, key_d="d") -> list[dict]:
     for it in items or []:
         d, z0, z1 = _num(it.get(key_d)), _num(it.get("z0", it.get("from"))), _num(it.get("z1", it.get("to")))
         if d > 0 and z1 != z0:
-            out.append({"d": d, "z0": min(z0, z1), "z1": max(z0, z1)})
+            d2 = _num(it.get("d2")) if it.get("d2") else 0
+            if d2 > 0 and abs(d2 - d) > 1e-9:  # konik bölüm: d z0'da, d2 z1'de
+                out.append({"d": d, "d2": d2, "z0": z0, "z1": z1} if z0 < z1 else {"d": d2, "d2": d, "z0": z1, "z1": z0})
+            else:
+                out.append({"d": d, "z0": min(z0, z1), "z1": max(z0, z1)})
     return sorted(out, key=lambda r: r["z0"])
+
+
+def _rad(rs, a, b):
+    """[a, b] aralığını örten en büyük bölümün a ve b uçlarındaki yarıçapı (konikte farklı)."""
+    best, m = (0.0, 0.0), (a + b) / 2
+    for r in rs:
+        if r["z0"] - 1e-9 <= m <= r["z1"] + 1e-9:
+            q = [(r["d"] + (r.get("d2", r["d"]) - r["d"]) * (s - r["z0"]) / (r["z1"] - r["z0"])) / 2 for s in (a, b)]
+            if sum(q) > sum(best):
+                best = (q[0], q[1])
+    return best
+
+
+def wall_problems(outer: list[dict], inner: list[dict]) -> list[tuple[float, float, float, float]]:
+    """İç boşluğun dış yüzeye değdiği ya da taştığı aralıklar: (z0, z1, dış çap, iç çap). Kademe geçişinde iki
+    komşu aralık birlikte bakılır; orada et kalınlığı sıfırsa SolidWorks profili döndüremez."""
+    lo, hi = min(r["z0"] for r in outer), max(r["z1"] for r in outer)
+    cuts = sorted({z for r in [*outer, *inner] for z in (r["z0"], r["z1"]) if lo - 1e-9 <= z <= hi + 1e-9})
+    segs = [(a, b, _rad(outer, a, b), _rad(inner, a, b)) for a, b in zip(cuts, cuts[1:]) if b - a > 1e-9]
+    out = []
+    for i, (a, b, ro, ri) in enumerate(segs):
+        if any(q > 0 and q >= o - 1e-3 for q, o in zip(ri, ro)):
+            out.append((a, b, 2 * min(ro), 2 * max(ri)))
+        elif i and not out:
+            _a, _b, po, pi = segs[i - 1]
+            o, q = min(po[1], ro[0]), max(pi[1], ri[0])
+            if q > 0 and q >= o - 1e-3:
+                out.append((a, a, 2 * o, 2 * q))
+    return out
 
 
 def revolve_profile(outer: list[dict], inner: list[dict]) -> list[tuple[float, float]]:
@@ -109,27 +142,20 @@ def revolve_profile(outer: list[dict], inner: list[dict]) -> list[tuple[float, f
     lo, hi = min(r["z0"] for r in outer), max(r["z1"] for r in outer)
     cuts = [c for c in cuts if lo - 1e-9 <= c <= hi + 1e-9]
 
-    def rad(rs, s):
-        best = 0.0
-        for r in rs:
-            if r["z0"] - 1e-9 <= s <= r["z1"] + 1e-9:
-                best = max(best, r["d"] / 2)
-        return best
-
     segs = []
     for a, b in zip(cuts, cuts[1:]):
         m = (a + b) / 2
-        ro, ri = rad(outer, m), rad(inner, m)
-        if ro <= 0:
+        ro, ri = _rad(outer, a, b), _rad(inner, a, b)
+        if min(ro) <= 0:
             raise ValueError(f"z={m:g} aralığında dış çap yok (kademeler boşluklu)")
-        if ri >= ro:
-            ri = 0.0 if ri > ro else ro - 0.5
+        if any(i >= o for i, o in zip(ri, ro)):
+            ri = (0.0, 0.0) if sum(ri) > sum(ro) else tuple(min(i, o - 0.5) for i, o in zip(ri, ro))
         segs.append((a, b, ro, ri))
     pts = []
     for a, b, ro, _ in segs:
-        pts += [(ro, a), (ro, b)]
+        pts += [(ro[0], a), (ro[1], b)]
     for a, b, _, ri in reversed(segs):
-        pts += [(ri, b), (ri, a)]
+        pts += [(ri[1], b), (ri[0], a)]
     clean = []
     for p in pts:
         if not clean or abs(p[0] - clean[-1][0]) > 1e-9 or abs(p[1] - clean[-1][1]) > 1e-9:
@@ -286,7 +312,7 @@ def extent(feats: list[dict]) -> tuple[list[float], list[float]]:
         if f.get("mode") in ("cut", "body") or f["op"] == "common":
             continue
         if f["op"] == "revolve":
-            r = max(o["d"] for o in f["outer"]) / 2
+            r = max(max(o["d"], o.get("d2", 0)) for o in f["outer"]) / 2
             s0, s1 = min(o["z0"] for o in f["outer"]), max(o["z1"] for o in f["outer"])
             i = AX[f["axis"]]
             a, b = [-r] * 3, [r] * 3
@@ -327,8 +353,8 @@ def describe(spec: dict) -> str:
             out.append("• Birleştir > Ortak: gövdelerin ortak hacmi")
             continue
         if f["op"] == "revolve":
-            o = " + ".join(f"Ø{r['d']:g} ({r['z0']:g}-{r['z1']:g})" for r in f["outer"])
-            i = " + ".join(f"Ø{r['d']:g} ({r['z0']:g}-{r['z1']:g})" for r in f["inner"])
+            o = " + ".join(f"Ø{r['d']:g}{'→' + format(r['d2'], 'g') if r.get('d2') else ''} ({r['z0']:g}-{r['z1']:g})" for r in f["outer"])
+            i = " + ".join(f"Ø{r['d']:g}{'→' + format(r['d2'], 'g') if r.get('d2') else ''} ({r['z0']:g}-{r['z1']:g})" for r in f["inner"])
             out.append(f"• Torna gövdesi (eksen {f['axis'].upper()}): {o}" + (f"; iç: {i}" if i else ""))
         elif f["op"] == "box":
             s = "x".join(f"{h - l:g}" for l, h in zip(f["min"], f["max"]))

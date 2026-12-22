@@ -18,7 +18,20 @@ import math
 import cadquery as cq
 
 # ------------------------------------------------------------------ renkler (RGBA)
-RENK = {
+class Palet(dict):
+    """Renk sözlüğü; nf.RENK["govde"], nf.RENK.govde ve nf.RENK.GOVDE aynı renktir. Bilinmeyen ad çelik rengi verir."""
+
+    def __missing__(self, k):
+        k = str(k).strip().lower()
+        return dict.get(self, k) or dict.get(self, "celik")
+
+    def __getattr__(self, k):
+        if k.startswith("__"):
+            raise AttributeError(k)
+        return self[k]
+
+
+RENK = Palet({
     "govde": (0.17, 0.21, 0.27, 1.0),       # koyu grafit-lacivert (PETG-CF, boyalı sac)
     "govde_acik": (0.25, 0.30, 0.37, 1.0),
     "vurgu": (0.78, 0.14, 0.14, 1.0),       # kırmızı vurgu
@@ -35,7 +48,7 @@ RENK = {
     "beyaz": (0.92, 0.92, 0.92, 1.0),
     "ahsap": (0.62, 0.43, 0.25, 1.0),
     "cam": (0.75, 0.85, 0.92, 0.35),
-}
+})
 
 
 def renk(r) -> tuple:
@@ -43,7 +56,7 @@ def renk(r) -> tuple:
     if isinstance(r, str):
         if r.startswith("#") and len(r) == 7:
             return tuple(int(r[i:i + 2], 16) / 255 for i in (1, 3, 5)) + (1.0,)
-        return RENK.get(r, RENK["celik"])
+        return RENK[r]
     t = tuple(float(x) for x in r)
     return t if len(t) == 4 else t + (1.0,)
 
@@ -52,6 +65,17 @@ def renk(r) -> tuple:
 def guvenli_radyus(wp: cq.Workplane, secici: str, r: float) -> cq.Workplane:
     try:
         out = wp.edges(secici).fillet(r)
+        return out if out.val().isValid() else wp
+    except Exception:  # noqa: BLE001
+        return wp
+
+
+def kose_yuvarla(wp: cq.Workplane, r: float) -> cq.Workplane:
+    """Dış kutunun dört köşesindeki düşey kenarları yuvarlatır (hepsi olmazsa gövde olduğu gibi kalır)."""
+    b = wp.val().BoundingBox()
+    try:
+        out = wp.newObject([e for e in wp.edges("|Z").vals() if min(abs(e.Center().x - b.xmin), abs(e.Center().x - b.xmax)) < 0.01
+                            and min(abs(e.Center().y - b.ymin), abs(e.Center().y - b.ymax)) < 0.01]).fillet(r)
         return out if out.val().isValid() else wp
     except Exception:  # noqa: BLE001
         return wp
@@ -242,12 +266,91 @@ def lama(g=40.0, t=5.0, L=200.0) -> cq.Workplane:
     return cq.Workplane("XY").box(L, g, t, centered=(True, True, False))
 
 
+# ------------------------------------------------------------------ sınırları açık yazılan basit gövdeler (küçük modeller için)
+def blok(x0, x1, y0, y1=None, z0=None, z1=None) -> cq.Workplane:
+    """Köşe koordinatlarıyla dikdörtgen blok. Küçük model bazen blok(en, boy, yükseklik) yazar: X/Y'de ortalı, altı Z=0 sayılır."""
+    if isinstance(y1, (tuple, list)) and len(y1) == 6:
+        x0, x1, y0, y1, z0, z1 = y1
+    elif z1 is None:
+        yer = y1 if isinstance(y1, (tuple, list)) and len(y1) == 3 else (0, 0, 0)
+        x0, x1, y0, y1, z0, z1 = yer[0] - x0 / 2, yer[0] + x0 / 2, yer[1] - x1 / 2, yer[1] + x1 / 2, yer[2], yer[2] + y0
+    (x0, x1), (y0, y1), (z0, z1) = sorted((x0, x1)), sorted((y0, y1)), sorted((z0, z1))
+    return cq.Workplane("XY").box(x1 - x0, y1 - y0, z1 - z0, centered=False).translate((x0, y0, z0))
+
+
+def silindir(cap, a0, a1, yer=(0, 0), eksen="Z") -> cq.Workplane:
+    """`eksen` boyunca a0..a1 arası silindir. yer: öteki iki koordinat (Z için x,y; X için y,z; Y için x,z)."""
+    a0, a1 = sorted((float(a0), float(a1)))
+    u, v = float(yer[0]), float(yer[1])
+    p, d = {"X": ((a0, u, v), (1, 0, 0)), "Y": ((u, a0, v), (0, 1, 0)), "Z": ((u, v, a0), (0, 0, 1))}[str(eksen).upper()[-1]]
+    return cq.Workplane().add(cq.Solid.makeCylinder(float(cap) / 2, a1 - a0, cq.Vector(*p), cq.Vector(*d)))
+
+
+def u_braket(x=80.0, y=40.0, z=80.0, t=5.0) -> cq.Workplane:
+    """U braket: altta plaka (Z=0..t), X'in iki ucunda t kalınlığında dik kollar; iki kolun arası boş."""
+    x, y, z, t = float(x), float(y), float(z), float(t)
+    return (blok(-x / 2, x / 2, -y / 2, y / 2, 0, t).union(blok(-x / 2, -x / 2 + t, -y / 2, y / 2, 0, z))
+            .union(blok(x / 2 - t, x / 2, -y / 2, y / 2, 0, z)))
+
+
+def l_braket(x=60.0, y=40.0, z=60.0, t=5.0) -> cq.Workplane:
+    """L braket: altta plaka (Z=0..t), +X ucunda dik kol."""
+    x, y, z, t = float(x), float(y), float(z), float(t)
+    return blok(-x / 2, x / 2, -y / 2, y / 2, 0, t).union(blok(x / 2 - t, x / 2, -y / 2, y / 2, 0, z))
+
+
+def acik_kutu(x=100.0, y=70.0, z=40.0, t=3.0, kule=8.0) -> cq.Workplane:
+    """Üstü açık kutu gövde: taban ve duvarlar t kalınlığında, dört iç köşede kapak vidası için kare kule."""
+    x, y, z, t = float(x), float(y), float(z), float(t)
+    g = blok(-x / 2, x / 2, -y / 2, y / 2, 0, z).cut(blok(-x / 2 + t, x / 2 - t, -y / 2 + t, y / 2 - t, t, z + 1))
+    for i in (-1, 1) if kule else ():
+        for j in (-1, 1):
+            g = g.union(blok(i * x / 2, i * (x / 2 - t - kule), j * y / 2, j * (y / 2 - t - kule), 0, z))
+    return g
+
+
+def kirp(sekil, x, y, z) -> cq.Workplane:
+    """Parçanın dış ölçü kutusundan (X/Y ortalı, Z=0..z) taşan yerlerini keser."""
+    return sekil.intersect(blok(-x / 2, x / 2, -y / 2, y / 2, 0, z))
+
+
+def kademeli(kademe) -> cq.Workplane:
+    """Alttan üste [çap, boy] kademeleriyle dönel gövde: [[40, 50], [5, 15]] = Ø40x50 gövde ve ucunda Ø5x15 mil."""
+    z, out = 0.0, None
+    for cap, boy in kademe:
+        s = silindir(cap, z, z + float(boy))
+        out = s if out is None else out.union(s)
+        z += float(boy)
+    return out
+
+
+def cevrede(sekil, n) -> cq.Workplane:
+    """Şekli Z ekseni etrafında n kez eşit aralıkla çoğaltır ve birleştirir."""
+    out = sekil
+    for k in range(1, int(n)):
+        out = out.union(sekil.rotate((0, 0, 0), (0, 0, 1), 360.0 * k / int(n)))
+    return out
+
+
+def pervane(cap=100.0, boy=12.0, gobek=20.0, n=5, aci=30.0, kalinlik=2.0) -> cq.Workplane:
+    """Eğik kanatlı pervane: göbek Z=0..boy, kanatlar göbekten Ø cap'a kadar, ekseni Z. Göbek deliği yok."""
+    cap, boy, gobek = float(cap), float(boy), float(gobek)
+    a = math.radians(max(5.0, min(80.0, abs(float(aci)))))
+    t = min(float(kalinlik), boy * 0.4)
+    gen = min((boy - t * math.cos(a)) / math.sin(a), math.pi * gobek / int(n) / math.cos(a) * 0.9, cap * 0.3)
+    r0 = gobek * 0.25
+    k = (cq.Workplane("XY").box(cap / 2 - r0 + 2, max(gen, t), t, centered=(False, True, True))
+         .rotate((0, 0, 0), (1, 0, 0), math.degrees(a)).translate((r0, 0, boy / 2)))
+    k = k.intersect(silindir(cap, 0, boy))
+    return cevrede(k, n).union(silindir(gobek, 0, boy))
+
+
 _renk = renk
-COTS_DIR = None  # çalıştırıcı ayarlar: araştırmada indirilen hazır STEP'lerin klasörü
+COTS_DIR = None  # çalıştırıcı ayarlar: hazır STEP'lerin klasörü (kullanıcının ekledikleri + araştırmada indirilenler)
 
 
 def hazir_parca(dosya: str) -> cq.Workplane:
-    """İnternet araştırmasında indirilen hazır parça STEP'i (yalnız proje klasöründeki cots_step içinden)."""
+    """Kullanıcının eklediği ya da araştırmada indirilen parça STEP'i (yalnız proje klasöründeki cots_step içinden)."""
     from pathlib import Path
     if COTS_DIR is None:
         raise FileNotFoundError("Hazır parça klasörü yok")
@@ -255,8 +358,51 @@ def hazir_parca(dosya: str) -> cq.Workplane:
     p = Path(COTS_DIR) / name
     if p.suffix.lower() not in (".step", ".stp") or not p.is_file():
         have = ", ".join(sorted(x.name for x in Path(COTS_DIR).glob("*.st*p"))) or "yok"
-        raise FileNotFoundError(f"Hazır parça bulunamadı: {name} (mevcut: {have})")
+        raise FileNotFoundError(f"Hazır parça bulunamadı: {name} (mevcut: {have}). Listede olmayan parçayı "
+                                "cadquery ile kendin modelle")
     return cq.importers.importStep(str(p))
+
+
+def eklenen(dosya: str) -> cq.Workplane:
+    """Kullanıcının STEP parçası, dış kutusu X/Y'de ortalı ve alt yüzü Z=0 olacak şekilde taşınmış."""
+    g = hazir_parca(dosya)
+    b = cq.Compound.makeCompound(g.vals()).BoundingBox()
+    return g.translate((-(b.xmin + b.xmax) / 2, -(b.ymin + b.ymax) / 2, -b.zmin))
+
+
+def boy_degistir(sekil, eksen: str = "Z", kesit: float = 0.0, fark: float = 0.0) -> cq.Workplane:
+    """Hazır parçanın boyunu özelliklerini bozmadan değiştirir: `eksen` üzerinde `kesit` konumundan ikiye ayırır,
+    üst yarıyı `fark` kadar öteler, araya aynı kesiti uzatır (fark > 0) ya da aradaki dilimi çıkarır (fark < 0).
+    Kesit, parçanın sabit kesitli bir bölgesinden geçmeli (delik, diş ya da kademe ortasından değil)."""
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.gp import gp_Vec
+    shp = sekil.val() if isinstance(sekil, cq.Workplane) and sekil.size() == 1 else (
+        cq.Compound.makeCompound(sekil.vals()) if isinstance(sekil, cq.Workplane) else sekil)
+    if abs(fark) < 1e-9:
+        return cq.Workplane().add(shp)
+    k = "XYZ".index(str(eksen).upper())
+    bb = shp.BoundingBox()
+    lo, hi = [bb.xmin, bb.ymin, bb.zmin], [bb.xmax, bb.ymax, bb.zmax]
+    ust0 = kesit - min(0.0, fark)  # kısaltmada [kesit, kesit + |fark|] dilimi atılır
+    if not (lo[k] < kesit < hi[k] and ust0 < hi[k]):
+        raise ValueError(f"boy_degistir: kesit {kesit:g} (fark {fark:g}) parçanın {eksen} aralığında değil "
+                         f"[{lo[k]:.2f}, {hi[k]:.2f}]")
+
+    def dilim(a, b):
+        p0, d = [v - 1 for v in lo], [hi[i] - lo[i] + 2 for i in range(3)]
+        p0[k], d[k] = a, b - a
+        return shp.intersect(cq.Solid.makeBox(*d, cq.Vector(*p0)))
+    vec = [0.0, 0.0, 0.0]
+    vec[k] = fark
+    alt, ust = dilim(lo[k] - 1, kesit), dilim(ust0, hi[k] + 1).moved(cq.Location(cq.Vector(*vec)))
+    parcalar = [ust]
+    if fark > 0:
+        yuzler = [f for f in alt.Faces() if f.geomType() == "PLANE" and abs(getattr(f.normalAt(), "xyz"[k])) > 0.999
+                  and abs(getattr(f.Center(), "xyz"[k]) - kesit) < 1e-6]
+        if not yuzler:
+            raise ValueError("boy_degistir: kesitte düz yüz bulunamadı; başka bir kesit konumu seç")
+        parcalar = [cq.Shape.cast(BRepPrimAPI_MakePrism(f.wrapped, gp_Vec(*vec)).Shape()) for f in yuzler] + parcalar
+    return cq.Workplane().add(alt.fuse(*parcalar).clean())
 
 
 # ------------------------------------------------------------------ montaj
@@ -271,7 +417,10 @@ def konum(yer=(0, 0, 0), don=(0, 0, 0)) -> cq.Location:
     return L
 
 
-class Montaj:
+from nf_kur import Kurucu  # noqa: E402
+
+
+class Montaj(Kurucu):
     """Parçaları toplar. Aynı `ad` ile tekrar eklenen parça, ilk eklenen geometrinin kopyasıdır (sekil verilmezse).
 
     m = nf.Montaj("Masaüstü robot kol")
@@ -281,21 +430,59 @@ class Montaj:
     m.izin("B11_din912_M3x10", "P01_taban")             # bilerek iç içe (cıvata deliğinde) -> çakışma sayılmaz
     """
 
-    def __init__(self, ad: str = "Montaj"):
-        self.ad = ad
+    # ekle() için yaygın başka yazımlar -> asıl ad (model farklı ad kullansa da program çalışsın)
+    ES_AD = {"konum": "yer", "pozisyon": "yer", "pos": "yer", "position": "yer", "location": "loc", "nokta": "yer",
+             "rotasyon": "don", "rot": "don", "rotation": "don", "aci": "don", "name": "ad", "isim": "ad",
+             "shape": "sekil", "parca": "sekil", "geometri": "sekil", "obj": "sekil", "color": "renk",
+             "material": "malzeme", "category": "kategori", "note": "not_", "aciklama": "not_"}
+
+    def __init__(self, ad: str = "Montaj", *_, **__):
+        self.ad = str(ad)
         self.parcalar: dict[str, dict] = {}
         self.sira: list[str] = []
         self.izinler: set[frozenset] = set()
         self.baglar: set[frozenset] = set()
 
-    def ekle(self, ad: str, sekil=None, renk="celik", malzeme: str = "", yer=(0, 0, 0), don=(0, 0, 0),
-             kategori: str = "", loc: cq.Location | None = None, not_: str = ""):
-        ad = str(ad)
+    @staticmethod
+    def _ad(x) -> str:
+        """'A1_P02_civata#3' (3. kopya) -> 'A1_P02_civata'."""
+        return str(x).split("#")[0].strip()
+
+    def ekle(self, ad: str = "", sekil=None, renk="celik", malzeme: str = "", yer=(0, 0, 0), don=(0, 0, 0),
+             kategori: str = "", loc: cq.Location | None = None, not_: str = "", **ek):
+        for k, v in ek.items():
+            a = self.ES_AD.get(k)
+            if a is None:
+                raise TypeError(f"ekle() '{k}' parametresini bilmiyor")
+            if a == "ad":
+                ad = v
+            elif a == "sekil":
+                sekil = v
+            elif a == "renk":
+                renk = v
+            elif a == "malzeme":
+                malzeme = v
+            elif a == "kategori":
+                kategori = v
+            elif a == "not_":
+                not_ = v
+            elif a == "don":
+                don = v
+            elif isinstance(v, cq.Location):
+                loc = v
+            else:
+                yer = v
+        if isinstance(yer, cq.Location):
+            loc = yer
+        elif isinstance(yer, cq.Vector):
+            yer = yer.toTuple()
+        ad = self._ad(ad)
         L = loc if loc is not None else konum(yer, don)
         p = self.parcalar.get(ad)
         if p is None:
             if sekil is None:
-                raise ValueError(f"'{ad}' ilk kez ekleniyor ama sekil verilmedi")
+                raise ValueError(f"'{ad}' ilk kez ekleniyor ama sekil verilmedi (kayıtlı parçalar: "
+                                 f"{', '.join(self.sira) or 'yok'})")
             p = {"ad": ad, "sekil": sekil, "renk": _renk(renk), "malzeme": malzeme,
                  "kategori": kategori, "konumlar": [], "not": not_}
             self.parcalar[ad] = p
@@ -306,13 +493,26 @@ class Montaj:
     def kopya(self, ad: str, yer=(0, 0, 0), don=(0, 0, 0)):
         return self.ekle(ad, None, yer=yer, don=don)
 
-    def izin(self, a: str, b: str):
+    def _cift(self, args) -> frozenset:
+        """Argümanlardaki parça adları (kayıtlı olanlar öncelikli); 'Concentric', 'eksen=Z' gibi ekler yok sayılır."""
+        adlar = [self._ad(x) for x in args if isinstance(x, str)]
+        kayitli = list(dict.fromkeys(x for x in adlar if x in self.parcalar))
+        return frozenset(kayitli[:2] if len(kayitli) >= 2 else adlar[:2])
+
+    def izin(self, a: str, b: str = "", *ek, **_):
         """a ile b'nin iç içe geçmesi bilerek (cıvata-delik, mil-rulman pres geçme): çakışma denetimi atlar."""
-        self.izinler.add(frozenset((str(a), str(b))))
-        self.baglar.add(frozenset((str(a), str(b))))
+        c = self._cift((a, b, *ek))
+        self.izinler.add(c)
+        self.baglar.add(c)
         return self
 
-    def bagla(self, a: str, b: str):
-        """a ve b mekanik olarak bağlı (dokunmasalar da, ör. kayışla): kopuk parça denetiminde birlikte sayılır."""
-        self.baglar.add(frozenset((str(a), str(b))))
+    def bagla(self, a: str, b: str = "", *ek, **_):
+        """a ve b mekanik olarak bağlı (dokunmasalar da, ör. kayışla): kopuk parça denetiminde birlikte sayılır.
+        Mate değildir, parçayı taşımaz: konumu `yer`/`don` belirler. Fazladan mate bilgisi (tür, eksen) yok sayılır."""
+        self.baglar.add(self._cift((a, b, *ek)))
         return self
+
+
+from nf_mek import (  # noqa: E402  (nf_mek bu dosyayı kullanır: en sonda)
+    bilezik, catal, cene, civata_havsa, civata_iso4017, delikli_blok, disli_gobek, kama, kaplin, kasnak, kayis, kol, kulp, plakali_kulp, makara,
+    mentese_yaprak, motor, motor_ayagi, segman, tambur, tekerlek, tutamak, vidali_mil, yan_plaka, yatak_blok, yatak_duvar, yatak_flans)

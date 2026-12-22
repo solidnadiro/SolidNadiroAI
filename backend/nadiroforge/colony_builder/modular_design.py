@@ -73,6 +73,8 @@ FIX = """Bu alt montaj fonksiyonu bütün programla birlikte çalıştırıldı,
 ```python
 {code}
 ```
+{api}
+P'nin anahtarları: {P}
 Tasarımın amacını koruyarak düzelt: çakışanı ayır ya da montaj.izin ile bildir, havada kalanı komşusuna oturt.
 Yalnız düzeltilmiş fonksiyonu ({fn}) tek bir ```python``` bloğu olarak döndür."""
 
@@ -233,6 +235,8 @@ def design(proj: Path, prompt: str, llm: LLM, python: Path, worker: Path, log: C
     api = FD.API.split("montaj = nf.Montaj")[0]  # yardımcı listesi; montaj nesnesi hazır
     api += "montaj.ekle(ad, sekil, renk=\"govde\", malzeme=\"\", yer=(x, y, z), don=(rx, ry, rz), kategori=\"\", not_=\"\")\n"
     api += "montaj.kopya(ad, yer, don)   montaj.izin(a, b)   montaj.bagla(a, b)\n"
+    api += "izin/bagla yalnız iki parça adı alır; mate değildir, parçayı taşımaz. Konumu yalnız yer/don belirler.\n"
+    uparts = FD.user_parts_text(proj)
 
     # ---- 2) alt montajlar sırayla
     for i, s in enumerate(plan["subs"], 1):
@@ -243,11 +247,11 @@ def design(proj: Path, prompt: str, llm: LLM, python: Path, worker: Path, log: C
             break
         fn = fn_name(s["id"])
         log(f"🧠 Alt montaj {i}/{len(plan['subs'])}: {s['name']} tasarlanıyor")
-        code = func_from(llm([{"role": "user", "content": SUB.format(
-            product=plan["name"], prompt=prompt, research=rtxt[:3000], P=json.dumps(plan["P"], ensure_ascii=False),
+        code = func_from(FD.ask_code(llm, SUB.format(
+            product=plan["name"], prompt=prompt, research=uparts + rtxt[len(uparts):][:3000], P=json.dumps(plan["P"], ensure_ascii=False),
             plan=plan_txt, sid=s["id"], name=s["name"], gorev=s["gorev"], arayuz=s["arayuz"],
-            built=built_text(res), api=api, fn=fn)}], 12000), fn)
-        best = None
+            built=built_text(res), api=api, fn=fn), 12000), fn)
+        best, prev_err = None, ""
         for rnd in range(rounds + 1):
             r = run({**codes, s["id"]: code})
             iss = own_issues(r, s["id"])
@@ -264,12 +268,17 @@ def design(proj: Path, prompt: str, llm: LLM, python: Path, worker: Path, log: C
             if rnd == rounds or (should_stop and should_stop()):
                 break
             log(f"🔧 {s['name']}: düzeltme turu {rnd + 1} ({len(iss)} sorun modele verildi)")
-            code = func_from(llm([{"role": "user", "content": FIX.format(
-                issues="\n".join(f"- {x}" for x in iss)[:3000], built=built_text(r, exclude=s["id"]),
-                code=code, fn=fn)}], 12000), fn)
+            err = str(r.get("error") or "")
+            code = func_from(FD.ask_code(llm, FIX.format(
+                issues="\n".join(f"- {x}" for x in iss)[:3000] + (FD.SAME if err and err == prev_err else ""),
+                built=built_text(r if r.get("ok") else res, exclude=s["id"]), code=code, fn=fn, api=api + uparts,
+                P=json.dumps(plan["P"], ensure_ascii=False)), 12000), fn)
+            prev_err = err
         _, code, res = best
         if not res.get("ok"):  # bu alt montaj programı bozuyor: dışarıda bırak, ötekiler sürsün
             log(f"⚠ {s['name']} çalışmadı, şimdilik dışarıda bırakıldı (Devam et ile yeniden denenir)")
+            (proj / "alt_montajlar").mkdir(exist_ok=True)  # incelemek için; devam ederken yeniden yazılır
+            (proj / "alt_montajlar" / f"{s['id']}_hatali.txt").write_text(code, encoding="utf-8")
             res = run(codes) if codes else {"ok": True, "parts": []}
             continue
         codes[s["id"]] = code

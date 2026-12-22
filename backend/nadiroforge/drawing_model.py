@@ -22,7 +22,9 @@ RULES = """KOORDİNATLAR (SolidWorks dünyası, mm, Y yukarı). Parçayı poziti
 - Kesim yüzden başlayacaksa "face": {"normal":[0,1,0],"point":[x, y_üst, z]} ve depth_mm ver; boydan boya ise through_all.
 YÖNTEM:
 1. Önce parçanın ana gövdesini en çok bilgi veren görünüşün dış hattından tek SketchExtrudeBoss ile kur (çok noktalı
-   line zinciri kapalı olmalı; yay gerekiyorsa arc_3pt). Dönel parçalarda (mil, burç, flanş) RevolveBoss kullan.
+   line zinciri kapalı olmalı; yay gerekiyorsa arc_3pt). Dönel parçalarda (mil, burç, flanş) RevolveBoss kullan;
+   konik bölümde z0'daki çap "d", z1'deki çap "d2". Ekseni boyunca uzanan delik ve iç boşluklar RevolveCut'tır;
+   SketchExtrudeCut yalnız eksene dik ya da eksenden kaçık delik, cep ve kanallar içindir.
 2. Sonra cepler, kanallar ve delikleri SketchExtrudeCut ile ekle (delik = circle; aynı düzlemdeki tüm delikler tek işlemde).
 3. En son Fillet/Chamfer (yalnız resimde R/pah ölçüsü varsa).
 4. Resimdeki her ölçü modelde bir yerde aynen kullanılmalı; ölçüsü olmayan şeyi uydurma. Simetri ve hizalamayı
@@ -31,7 +33,8 @@ YÖNTEM:
    ölçünün iki görünüşte aynı olduğunu göster."""
 
 PROMPT = """Sen deneyimli bir makine teknik ressamısın. Ekteki teknik resimdeki TEK parçayı SolidWorks'te özellik özellik
-kurulacak biçimde tarif et.
+kurulacak biçimde tarif et. Sayfada birden çok parça varsa yalnız aşağıdaki görünüş kutularının içindekini (ya da
+kullanıcı notunda adı geçeni) kur; öteki parçaları, montaj ve patlatılmış resimleri yok say.
 
 KULLANICININ ONAYLADIĞI BİLGİ (kesin doğru kabul et, bunlarla çelişme):
 {grounding}
@@ -57,8 +60,9 @@ KULLANICININ ONAYLADIĞI BİLGİ (kesin):
 Sorunları düzeltilmiş TAM CADBlueprint'i TEK bir ```json``` bloğunda ver. Açıklama yazma."""
 
 
-def grounding(preview: dict | None, skip: list | None = None, variables: dict | None = None, hint: str = "") -> str:
-    """Önizlemedeki görünüşler ve ölçüler (kullanıcının kapattıkları hariç) + değişken harfleri -> metin."""
+def grounding(preview: dict | None, skip: list | None = None, variables: dict | None = None, hint: str = "",
+              inch: bool = False) -> str:
+    """inch: ölçü yazıları mm'ye çevrilmiş geldi (resim inç). Önizlemedeki görünüşler ve ölçüler (kullanıcının kapattıkları hariç) + değişken harfleri -> metin."""
     if not preview or not preview.get("views"):
         return "Görünüş kutusu yok: resmi kendin yorumla." + (f"\nKullanıcı notu: {hint}" if hint else "")
     off = {(str(s.get("text")), round(float(s.get("x", 0))), round(float(s.get("y", 0)))) for s in skip or []}
@@ -66,6 +70,9 @@ def grounding(preview: dict | None, skip: list | None = None, variables: dict | 
     for k, v in (variables or {}).items():
         names.setdefault(round(float(v), 4), []).append(k)
     lines = []
+    if inch:
+        lines.append("- RESİM İNÇ BİRİMİNDE. Aşağıdaki ölçüler mm'ye çevrildi (resimdeki yazı parantezde). JSON'daki bütün "
+                     "değerler mm olmalı; resimden kendin okuduğun her ölçüyü 25.4 ile çarpıp sonucu yaz.")
     for i, v in enumerate(preview["views"], 1):
         lab = VIEW_TR.get(v.get("label") or "", "") or ("İzometri (3B resim)" if v.get("iso") else
                                                        f"etiketsiz görünüş ({v.get('where') or 'konum ?'})")
@@ -76,10 +83,15 @@ def grounding(preview: dict | None, skip: list | None = None, variables: dict | 
             tag = "dikey" if d.get("vertical") else "yatay"
             m = re.search(r"\d+(?:[.,]\d+)?", str(d["text"]))
             var = names.get(round(float(m.group(0).replace(",", ".")), 4)) if m else None
+            if inch and m and not re.match(r"^M|.*°", str(d["text"])):
+                tag += f", resimde {float(m.group(0)) / 25.4:.4g} inç"
             dims.append(f"{d['text']} ({tag}{', değişken ' + '/'.join(var) if var else ''})")
         x0, y0, x1, y1 = v["box"]
         lines.append(f"- Görünüş {i}: {lab}, resimde kutu [{x0}, {y0}, {x1}, {y1}] px; ölçüler: "
                      + (", ".join(dims) if dims else "okunamadı (resimden oku)"))
+    if preview.get("texts"):
+        lines.append("- Sayfadaki yazılar (antet ve notlar; diş, malzeme, adet bilgisi olabilir): "
+                     + " | ".join(preview["texts"])[:900])
     if hint:
         lines.append(f"- Kullanıcı notu: {hint}")
     return "\n".join(lines)
@@ -139,7 +151,7 @@ def outer_mismatch(size: list[float] | None, dims: list[float]) -> list[float]:
 
 _LABEL = {"depth_mm": "derinlik", "offset_mm": "düzlem ötelemesi", "radius": "yarıçap", "width": "genişlik",
           "height": "yükseklik", "radius_mm": "radyus", "distance_mm": "pah", "d": "çap", "z0": "başlangıç",
-          "z1": "bitiş", "thickness_mm": "kalınlık", "width_mm": "genişlik", "length_mm": "boy"}
+          "z1": "bitiş", "d2": "bitiş çapı", "thickness_mm": "kalınlık", "width_mm": "genişlik", "length_mm": "boy"}
 _OP_TR = {"SketchExtrudeBoss": "Ekstrüzyon", "SketchExtrudeCut": "Kesim", "RevolveBoss": "Döndürme",
           "RevolveCut": "Döner kesim", "Fillet": "Radyus", "Chamfer": "Pah", "SheetMetalBaseFlange": "Sac",
           "EdgeFlange": "Kenar flanşı"}
@@ -161,7 +173,7 @@ def review_rows(bp: dict) -> list[dict]:
                     rows.append({"path": f"operations[{i}].entities[{j}].{k}", "value": val,
                                  "label": f"{name} · {e.get('type')} {lab}", "scale": 0.5 if k == "radius" else 1})
         for j, s in enumerate(op.get("sections") or []):
-            for k in ("d", "z0", "z1"):
+            for k in ("d", "d2", "z0", "z1"):
                 if isinstance(s.get(k), (int, float)):
                     rows.append({"path": f"operations[{i}].sections[{j}].{k}", "value": s[k],
                                  "label": f"{name} · bölüm {j + 1} {_LABEL[k]}"})

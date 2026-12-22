@@ -811,7 +811,7 @@ def _turned(img, views, s, w, texts):
             merged.append(dict(q))
     L = merged[-1]["z1"]
     lin_t = {float(m_.group(0).replace(",", ".")) for x in texts
-             if not re.match(r"^\W*[ØΦφRr⌀]", x["text"]) and (m_ := re.fullmatch(r"\d+(?:[.,]\d+)?", x["text"].strip()))}
+             if not re.match(r"^\W*[ØΦφRr⌀]", x["text"]) and (m_ := re.fullmatch(r"\d+(?:[.,]\d+)?", dp.to_mm(dp._clean_dim(x["text"]) or "")))}
     zv = sorted(set(dvals) | {a + b for a in lin_t for b in lin_t})  # zincir ölçüler (30 + 15 = toplam boy)
     Ls = min(zv, key=lambda c: abs(c - L)) if zv else L
     if abs(Ls - L) > max(1.0, 0.03 * L):

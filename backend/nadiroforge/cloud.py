@@ -161,11 +161,11 @@ def mode() -> str:
     return _cfg().get("mode", "local") if available() else "local"
 
 
-def _client():
+def _client(**opts):
     from openai import OpenAI
     c = _cfg()
     base = c.get("base_url") or PROVIDERS[c["provider"]]["base_url"]
-    return OpenAI(base_url=base, api_key=_unprotect(c.get("api_key_enc", "")), timeout=300)
+    return OpenAI(base_url=base, api_key=_unprotect(c.get("api_key_enc", "")), **{"timeout": 300, **opts})
 
 
 # --------------------------------------------------------------------------- otomatik model seçimi
@@ -317,7 +317,8 @@ def chain(tier: str) -> list[str]:
     if tier != "smart":
         extra = sorted(extra, key=_rank)  # hızlı işte önce hafif modeller
     out = []
-    for m in [first, *extra]:
+    other = c.get("model_fast" if tier == "smart" else "model_smart")  # ayarlı öteki model son yedek
+    for m in [first, *extra, other]:
         if m and m not in out:
             out.append(m)
     now = time.time()
@@ -384,24 +385,50 @@ class QuotaExhausted(RuntimeError):
     """Listedeki bütün bulut modellerinin kotası dolu (429)."""
 
 
+_BUSY: dict[str, float] = {}  # yoğun model -> şu ana kadar sona alınır (her istekte yeniden beklenmesin)
+SLOW_S = 120  # sn: yedek model varken bir modelin yanıtı en çok bu kadar beklenir
+OVERLOAD_WAITS = (20, 60)  # sn: bütün modeller yoğunsa yeniden denemeden önce beklenir
+
+
+def is_overloaded(e: Exception) -> bool:
+    """Sağlayıcının geçici yoğunluğu ya da yanıtsız kalması (Gemini 503 "high demand"): istek geçerli, yeniden denenebilir."""
+    return getattr(e, "status_code", None) in (500, 502, 503, 504, 529) or type(e).__name__ == "APITimeoutError"
+
+
 def chat(tier: str, messages: list[dict], tools: list[dict] | None = None, **kw) -> Any:
-    """Kota dolarsa (429) sıradaki modele geçer; hepsi doluysa QuotaExhausted (çağıran yerel modele düşebilir)."""
-    models = chain(tier)
+    """Kota dolarsa (429) ya da model yoğunsa (503) sıradaki modele geçer; hepsi doluysa QuotaExhausted (çağıran yerel
+    modele düşebilir). Yoğunluk geçicidir: kısa beklemeyle yeniden denenir, uzun tasarım tek 503 yüzünden bitmez."""
+    models = sorted(chain(tier), key=lambda m: _BUSY.get(m, 0) > time.time())
     last: Exception | None = None
-    for model in models:
-        try:
-            return _chat_one(model, messages, tools, dict(kw))
-        except Exception as e:  # noqa: BLE001
-            if not is_quota(e):
-                raise
-            _EXHAUSTED[model] = time.time() + _retry_after(e)
-            log.warning("bulut kotası doldu: %s; sıradaki modele geçiliyor", model)
-            last = e
+    for wait in (*OVERLOAD_WAITS, None):
+        busy: Exception | None = None
+        for i, model in enumerate(models):
+            if _EXHAUSTED.get(model, 0) > time.time() and last is not None:
+                continue
+            try:
+                return _chat_one(model, messages, tools, {**kw, "_timeout": SLOW_S if i < len(models) - 1 else 300})
+            except Exception as e:  # noqa: BLE001
+                if is_overloaded(e):
+                    log.warning("bulut modeli yoğun: %s; sıradaki model denenecek", model)
+                    busy = e
+                    _BUSY[model] = time.time() + 300
+                    continue
+                if not is_quota(e):
+                    raise
+                _EXHAUSTED[model] = time.time() + _retry_after(e)
+                log.warning("bulut kotası doldu: %s; sıradaki modele geçiliyor", model)
+                last = e
+        if busy is None:
+            break
+        if wait is None:
+            raise busy
+        time.sleep(wait)
     raise QuotaExhausted(f"Bulut modellerinin kotası doldu (429): {', '.join(models) or '-'}") from last
 
 
 def _chat_one(model: str, messages: list[dict], tools: list[dict] | None, kw: dict) -> Any:
     c = _cfg()
+    limit = kw.pop("_timeout", 300)
     if _no_key(c.get("provider")):
         from . import antigravity
         try:
@@ -428,7 +455,8 @@ def _chat_one(model: str, messages: list[dict], tools: list[dict] | None, kw: di
         params["tool_choice"] = "auto"
     t = time.time()
     try:
-        resp = _client().chat.completions.create(**params)
+        # istemcinin kendi gizli yeniden denemeleri kapalı: yoğun modelde dakikalar geçiyordu, sıradaki modele chat() geçer
+        resp = _client(timeout=limit, max_retries=0).chat.completions.create(**params)
     except Exception as e:  # noqa: BLE001
         body = getattr(e, "body", None) or getattr(getattr(e, "response", None), "text", "")
         log.warning("bulut hatası %s: %s", model, str(body)[:800])

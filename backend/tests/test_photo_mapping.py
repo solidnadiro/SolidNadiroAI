@@ -7,6 +7,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from nadiroforge import drawing_csg, drawing_pipeline, drawing_vector, visual_verify  # noqa: E402
+from nadiroforge import sw_tools  # noqa: E402, F401  (sw_extra tek başına ilk içe aktarılırsa döngüye girer)
 from nadiroforge.sw_extra import match_variables  # noqa: E402
 
 L_BRAKET = Path(__file__).resolve().parents[2] / "output" / "test_inputs" / "l_braket.png"

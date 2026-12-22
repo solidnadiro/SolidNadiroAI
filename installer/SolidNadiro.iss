@@ -6,7 +6,7 @@
 
 #define AppName "SolidNadiro AI"
 #ifndef AppVersion
-  #define AppVersion "3.0.2"
+  #define AppVersion "3.0.4"
 #endif
 #define Root ".."
 #define AddinGuid "{6E1C7F3A-4B2D-4F8E-9A61-2D3C5B7A9F10}"

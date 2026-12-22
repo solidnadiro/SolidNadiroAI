@@ -105,6 +105,7 @@ const isCad = (f) => /\.(step|stp|igs|iges|x_t|x_b)$/i.test(f.name || "");
 const isMacro = (f) => /\.(swp|swb|bas)$/i.test(f.name || "");
 function attach(f) {
   if (!f) return;
+  if (isPdf(f)) { showTab("photo"); $("#file").value = ""; return photoSet(f); }  // sayfa seçimi Resim sekmesinde
   attached = f;
   $("#attach-name").textContent = f.name || "görsel";
   $("#attach-chip").classList.remove("hidden");

@@ -9,8 +9,34 @@ const PV = { size: [1, 1], views: [], dims: [], vars: {}, skip: new Set(), add: 
 const pvKey = (d) => `${d.text}@${Math.round(d.x)},${Math.round(d.y)}`;
 const pvNum = (t) => { const m = String(t).match(/\d+(?:[.,]\d+)?/); return m ? parseFloat(m[0].replace(",", ".")) : null; };
 
-function photoSet(f) {
-  if (!f || !f.type?.startsWith("image/")) return toast("Bir görsel seçin (PNG, JPG)", "err");
+const isPdf = (f) => f?.type === "application/pdf" || /\.pdf$/i.test(f?.name || "");
+// PDF: sayfalar küçük resim olarak listelenir, seçilen sayfa normal görsel gibi okunur
+async function photoPdf(f) {
+  const box = $("#photo-pages");
+  box.classList.remove("hidden"); box.innerHTML = `<span class="muted">PDF açılıyor…</span>`;
+  const fd = new FormData(); fd.append("file", f, f.name || "resim.pdf");
+  const r = await api("/api/photo/pdf", { method: "POST", body: fd }).catch(() => ({ ok: false }));
+  if (!r.ok) { box.classList.add("hidden"); return toast(esc(r.error || "PDF açılamadı"), "err"); }
+  const pick = async (p) => {
+    $$("#photo-pages .pv-page").forEach((b) => b.classList.toggle("on", +b.dataset.p === p));
+    const res = await fetch(`/api/photo/pdf/${r.id}/${p}`).catch(() => null);
+    if (!res || !res.ok) return toast("Sayfa açılamadı", "err");
+    const name = (f.name || "resim.pdf").replace(/\.pdf$/i, "") + (r.pages > 1 ? ` s${p}` : "") + ".png";
+    photoSet(new File([await res.blob()], name, { type: "image/png" }), true);
+  };
+  box.innerHTML = r.pages > 1 ? Array.from({ length: r.pages }, (_, i) =>
+    `<button type="button" class="pv-page" data-p="${i + 1}"><img loading="lazy" src="/api/photo/pdf/${r.id}/${i + 1}?size=260" alt=""><span>Sayfa ${i + 1}</span></button>`).join("") : "";
+  box.classList.toggle("hidden", r.pages < 2);
+  box.onclick = (e) => { const b = e.target.closest(".pv-page"); if (b) pick(+b.dataset.p); };
+  if (r.pages === 1) pick(1);
+  else $("#photo-preview").innerHTML = `<b>${esc(f.name || "PDF")}</b><span class="muted">${r.pages} sayfa: aşağıdan parçanın sayfasını seçin</span>`;
+}
+
+function photoSet(f, fromPdf = false) {
+  if (isPdf(f)) return photoPdf(f);
+  if (!f || !f.type?.startsWith("image/")) return toast("Bir görsel ya da PDF seçin", "err");
+  if (!fromPdf) $("#photo-pages").classList.add("hidden");
+  PV.unitSet = false;
   photoFile = f;
   Object.assign(PV, { views: [], dims: [], vars: {}, skip: new Set(), add: [], edited: false, mode: null, sel: null });
   $("#photo-preview").innerHTML = `<b>${esc(f.name || "Yapıştırılan resim")}</b><span class="muted">Başka resim için tıklayın ya da sürükleyin</span>`;
@@ -38,6 +64,8 @@ async function photoPreview(f, first = false) {
   if (!r.ok) { box.classList.add("hidden"); return; }
   const old = PV.vars;
   PV.size = r.size;
+  if (!PV.unitSet) $(r.units === "inch" ? "#pu-inch" : "#pu-mm").checked = true;
+  $("#photo-unit").classList.remove("hidden"); unitNote();
   if (!PV.edited) PV.views = r.views.map((v) => ({ box: v.box, label: v.label || "", iso: v.iso, where: v.where }));
   PV.dims = [];
   r.views.forEach((v, vi) => v.dims.forEach((d) => PV.dims.push({ ...d, key: pvKey(d), view: vi })));
@@ -59,6 +87,11 @@ async function photoPreview(f, first = false) {
     + r.warnings.map((t) => `<div class="warn">${esc(t)}</div>`).join("");
   pvRender(); mapRender();
 }
+
+// birim: antetten bulunur, kullanıcı değiştirebilir; ekranda resimdeki sayı kalır, kurulumda mm'ye çevrilir
+const pvUnit = () => $("input[name=photo-unit]:checked")?.value || "mm";
+const unitNote = () => { $("#photo-unit-note").textContent = pvUnit() === "inch" ? "Ölçüler kurulumda mm'ye çevrilir (× 25,4)" : ""; };
+$$("input[name=photo-unit]").forEach((i) => i.onchange = () => { PV.unitSet = true; unitNote(); });
 
 // ---- resim üstü: kutular ve tıklanabilir ölçüler
 const pvPct = (v, i) => (100 * v / PV.size[i]).toFixed(3) + "%";
@@ -270,6 +303,7 @@ $("#photo-go").onclick = async () => {
   if (PV.add.length) ov.add = PV.add;
   if (PV.skip.size) ov.skip = PV.dims.filter((d) => PV.skip.has(d.key)).map((d) => ({ text: d.text, x: d.x, y: d.y }));
   if ($("#photo-usevars").checked && Object.keys(vars).length) { ov.vars = vars; ov.var_kinds = kinds; }
+  ov.units = pvUnit();
   ov.method = $("#photo-method").value;  // seçilen yöntem tek başına çalışır (otomatik geri dönüş yok)
   fd.append("overrides", JSON.stringify(ov));
   $("#photo-review").innerHTML = "";

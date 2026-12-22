@@ -22,6 +22,7 @@ from . import tree as T
 LLM = Callable[[list[dict], int], str]
 COMPLEX = re.compile(r"di[sş]li|gear|kasnak|pulley|rulman|bearing|motor|yay\b|spring|zincir|chain|vida\b|thread|"
                      r"di[sş]\b|helis|kayış|belt|elektronik|kart|pcb", re.I)
+STANDART = re.compile(r"^VIDA_|rulman|bearing|segman|somun_din|civata|cıvata|pul_din", re.I)  # standart parça: katalog gövdesi olarak kalır
 TOL = 0.02  # kabul: (a-b + b-a) / hacim
 
 RULES = """KOORDİNATLAR: Parçanın CadQuery'deki YEREL koordinatlarını aynen kullan (mm). SolidWorks parçasında X, Y, Z
@@ -103,7 +104,7 @@ def candidates(tree: dict, infos: dict[str, dict], max_faces: int = 120) -> tupl
         name = f"{n.get('name', '')} {(n.get('spec') or {}).get('category', '')}"
         if not info:
             skip.append((n, "STEP bilgisi yok"))
-        elif COMPLEX.search(name):
+        elif COMPLEX.search(name) or STANDART.search(str(n.get("name"))):
             skip.append((n, "karmaşık/hazır parça (dişli, rulman, motor...)"))
         elif info.get("faces", 0) > max_faces:
             skip.append((n, f"{info['faces']} yüz, özellikle kurmak için çok karmaşık"))
@@ -140,14 +141,31 @@ def native_parts(bridge, tree_path: str | Path, llm: LLM, log: Callable[[str], N
     by_file = {p["file"]: p for p in inf.get("parts") or []}
     infos = {k: by_file.get(v) for k, v in have.items() if by_file.get(v)}
     native, skip = candidates(tree, infos)
+    result = {"native": [], "imported": [], "failed": []}
+    tmp = proj / "solidworks" / "_kontrol"
+    tmp.mkdir(parents=True, exist_ok=True)
+    # önce geometriden çıkan tarif: model sorulmaz, eskiz ve ekstrüzyon ölçüleri parçanın kendisinden gelir
+    aday = [n for n in tree["nodes"] if have.get(n["id"]) and n.get("is_unique") and not STANDART.search(str(n.get("name")))]
+    tarifler = {}
+    for i in range(0, len(aday), 8):
+        r = _run(python, worker.with_name("tarif.py"), [have[n["id"]] for n in aday[i:i + 8]])
+        tarifler.update({p["file"]: p for p in r.get("parts") or [] if p.get("blueprint")})
+    if tarifler:
+        log(f"📏 {len(tarifler)}/{len(aday)} parçanın eskiz ve özellik tarifi geometriden çıkarıldı")
+    for n in aday:
+        if should_stop and should_stop():
+            break
+        t = tarifler.get(have[n["id"]])
+        if t and _build_one(bridge, n, t["blueprint"], infos.get(n["id"]) or {}, steps[n["id"]], target[n["id"]], tmp, None, log, python, worker, cad_ir):
+            result["native"].append(n["name"])
+    native = [n for n in native if n["name"] not in result["native"] and not (llm is None)]
+    skip = [(n, why) for n, why in skip if n["name"] not in result["native"]]
     for n, why in skip:
         log(f"↪ {n['name']}: içe aktarılacak ({why})")
     code = ""
     with contextlib.suppress(OSError):
         code = (proj / "model.py").read_text(encoding="utf-8")
-    result = {"native": [], "imported": [n["name"] for n, _ in skip], "failed": []}
-    tmp = proj / "solidworks" / "_kontrol"
-    tmp.mkdir(parents=True, exist_ok=True)
+    result["imported"] = [n["name"] for n, _ in skip]
     for i in range(0, len(native), batch):
         if should_stop and should_stop():
             break
@@ -190,6 +208,7 @@ def _pick(bps, name: str):
 def _build_one(bridge, n: dict, bp, info: dict, cq_step: str, target: Path, tmp: Path, llm: LLM, log, python, worker,
                cad_ir) -> bool:
     name = n["name"]
+    acik = _titles(bridge)
     for attempt in range(2):
         problem = ""
         if not isinstance(bp, dict) or not bp.get("operations"):
@@ -206,13 +225,13 @@ def _build_one(bridge, n: dict, bp, info: dict, cq_step: str, target: Path, tmp:
             r = bridge.run_tool("build_blueprint", {"blueprint": bp})
             if not r.get("ok"):
                 problem = "SolidWorks kurulum hatası: " + str(r.get("error") or r.get("errors") or "?")[:500]
-                _close_active(bridge)
+                _close_active(bridge, acik)
             else:
                 chk = tmp / f"{target.stem}.step"
                 saved = _save_active(bridge, chk)
                 if not saved:
                     problem = "SolidWorks parçası STEP'e aktarılamadı"
-                    _close_active(bridge)
+                    _close_active(bridge, acik)
                 else:
                     cmp_ = _run(python, worker, ["compare", cq_step, str(chk)])
                     if cmp_.get("ok") and cmp_.get("rel_diff", 1) <= TOL and cmp_.get("bbox_shift", 99) <= 0.5:
@@ -221,11 +240,14 @@ def _build_one(bridge, n: dict, bp, info: dict, cq_step: str, target: Path, tmp:
                             return True
                         problem = "SLDPRT kaydedilemedi"
                     else:
-                        _close_active(bridge)
+                        _close_active(bridge, acik)
                         problem = (f"hacim CadQuery {cmp_.get('vol_a')} / SolidWorks {cmp_.get('vol_b')} mm3; "
                                    f"CadQuery'de olup SolidWorks'te olmayan {cmp_.get('a_minus_b')} mm3, fazladan "
                                    f"{cmp_.get('b_minus_a')} mm3; kutu CadQuery {cmp_.get('bbox_a')}, SolidWorks "
                                    f"{cmp_.get('bbox_b')}") if cmp_.get("ok") else f"karşılaştırma: {cmp_.get('error')}"
+        if llm is None:  # geometriden gelen tarif: tutmazsa modelle denenir ya da içe aktarılır
+            log(f"↩ {name}: geometriden çıkan tarif SolidWorks'te tutmadı ({problem[:160]})")
+            return False
         if attempt == 1:
             log(f"↪ {name}: özellikle kurulamadı, içe aktarılacak ({problem[:160]})")
             return False
@@ -266,10 +288,20 @@ def _save_active(bridge, path: Path) -> bool:
         return False
 
 
-def _close_active(bridge) -> None:
+def _titles(bridge) -> set[str]:
+    from ..sw_tools import m, qi
+    try:
+        return set(bridge.call(lambda: [str(m(qi(d, "IModelDoc2"), "GetTitle")) for d in (bridge._app().GetDocuments() or ())], timeout=60))
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _close_active(bridge, acik: set[str] | None = None) -> None:
+    """Denemenin belgesini kapatır; kullanıcının önceden açık belgesine (acik) dokunmaz."""
     def work():
+        from ..sw_tools import m
         doc = _active(bridge._app())
-        if doc is not None:
+        if doc is not None and str(m(doc, "GetTitle")) not in (acik or ()):
             bridge._close(doc)
     with contextlib.suppress(Exception):
         bridge.call(work, timeout=60)

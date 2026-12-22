@@ -28,7 +28,8 @@
         <textarea id="cl-prompt" rows="3" placeholder="Ürünü tarif edin: ör. 3 m konveyör bant sistemi, 400 mm bant, tamburlar, rulmanlı yataklar, şase"></textarea>
         <div class="cl-opts">
           <div class="seg" id="cl-mode">
-            <input type="radio" name="cl-mode" id="cl-mode-free" value="free" checked><label for="cl-mode-free">Serbest tasarım</label>
+            <input type="radio" name="cl-mode" id="cl-mode-staged" value="staged" checked><label for="cl-mode-staged">Aşamalı ajanlar</label>
+            <input type="radio" name="cl-mode" id="cl-mode-free" value="free"><label for="cl-mode-free">Serbest tasarım</label>
             <input type="radio" name="cl-mode" id="cl-mode-modular" value="modular"><label for="cl-mode-modular">Alt montaj alt montaj</label>
           </div>
           <label class="cl-eng">Montaj motoru <select id="cl-engine">
@@ -37,6 +38,9 @@
           </select></label>
         </div>
         <p class="muted" id="cl-mode-hint"></p>
+        <div class="row left"><label class="ghost sm cl-addstep" title="Hazır parçalarınız varsa ekleyin: montaj STEP'i ya da tek tek parçalar. Model bunları aynen kullanır, gerekirse yalnız boyunu değiştirir">+ Kendi STEP parçalarım
+          <input type="file" id="cl-steps" accept=".step,.stp" multiple hidden></label>
+          <span id="cl-parts" class="muted"></span><button class="ghost sm hidden" id="cl-parts-x" title="Eklenen parçaları çıkar">×</button></div>
         <div class="row"><input id="cl-name" placeholder="Proje adı (isteğe bağlı)">
           <button class="primary" id="cl-start">Ağacı çıkar ve başla</button>
           <button class="ghost" id="cl-demo" title="Model kullanmadan örnek projeyi kurar">Örnek proje</button></div>
@@ -55,24 +59,41 @@
     };
     $("#cl-new").onclick = () => $("#cl-form").classList.toggle("hidden");
     $("#cl-proj").onchange = (e) => { ST.slug = e.target.value; localStorage.setItem("nf.colony.slug", ST.slug); refresh(); };
+    const setParts = (id, text) => {
+      ST.parts = id; $("#cl-parts").textContent = text; $("#cl-parts-x").classList.toggle("hidden", !id);
+    };
+    $("#cl-parts-x").onclick = () => setParts("", "");
+    $("#cl-steps").onchange = async (e) => {
+      const fs = [...e.target.files]; e.target.value = "";
+      if (!fs.length) return;
+      const fd = new FormData(); fs.forEach((f) => fd.append("files", f, f.name));
+      setParts("", "Parçalar okunuyor…"); $("#cl-start").disabled = true;
+      const r = await api("/api/colony/parts", { method: "POST", body: fd }).catch(failed);
+      $("#cl-start").disabled = false;
+      if (!r || !r.ok) { setParts("", ""); if (r?.need_env) envCheck(); return toast(esc(r?.error || "STEP okunamadı"), "err"); }
+      const names = r.parts.map((p) => p.name);
+      setParts(r.id, `${names.length} parça: ${names.slice(0, 6).join(", ")}${names.length > 6 ? "…" : ""}`);
+    };
     const start = async (demo) => {
-      const mode = $("input[name=cl-mode]:checked")?.value || "free";
+      const mode = $("input[name=cl-mode]:checked")?.value || "staged";
       localStorage.setItem("nf.colony.mode", mode); localStorage.setItem("nf.colony.engine", $("#cl-engine").value);
-      const r = await post("/api/colony/new", { prompt: $("#cl-prompt").value, name: $("#cl-name").value, demo,
+      const r = await post("/api/colony/new", { prompt: $("#cl-prompt").value, name: $("#cl-name").value, demo, parts: demo ? "" : ST.parts || "",
         mode, engine: $("#cl-engine").value }).catch(failed);
       if (!r.ok) { if (r.need_env) envCheck(); return toast(esc(r.error), "err"); }
       ST.slug = r.slug; localStorage.setItem("nf.colony.slug", ST.slug);
-      $("#cl-form").classList.add("hidden"); $("#cl-prompt").value = "";
+      $("#cl-form").classList.add("hidden"); $("#cl-prompt").value = ""; setParts("", "");
       await loadProjects(); refresh();
     };
     const HINT = {
+      staged: "Küçük ve yerel modeller için: bir ajan neyin nasıl bağlandığını araştırır, ikincisi iskeleti kurar, üçüncüsü parçaları tek tek çizer. Her ajan temiz bellekle başlar. Konumları, delikleri ve vidaları program hesaplar; hatayı ölçüp ilgili ajana geri verir. 8K bağlam yeter. Yataklı mil, tekerlek ve aks, dişli çifti, kayış, konveyör, menteşe, lineer eksen ve mengene gibi mekanizmaları program hazır kurar. Büyük ürün adım adım kurulur, eklediğin STEP parçalar aynen kullanılır.",
       free: "Model ürünü kurallar içinde kendisi kurgular: parçaları, ölçüleri ve yerleşimi tek bir CadQuery programı olarak yazar. Program çakışmayı ve havada kalan parçayı denetler, sorun varsa model düzeltir. Açıksa internetten hazır parça ölçüleri araştırılır. Güçlü model ve geniş bağlam (en az 32K) önerilir.",
       modular: "Serbest tasarımın alt montajlı hali: uzun, çok parçalı ürünlerde model alt montaj alt montaj ilerler, her adımda yalnız kendi alt montajını yazar.",
     };
     const ENG = { cadquery: "Sonuç renkli tek STEP; SolidWorks'te açılabilir.", solidworks: "Parçalar SolidWorks'te eskiz ve özelliklerle (ekstrüzyon, kesim, döndürme, radyus) kurulur, her biri CadQuery modeliyle hacimce karşılaştırılır; dişli, rulman gibi karmaşık parçalar içe aktarılır. Montaj SLDASM + Parasolid .x_t. SolidWorks açık olmalı." };
     const syncMode = () => {
-      const m = $("input[name=cl-mode]:checked")?.value || "free";
+      const m = $("input[name=cl-mode]:checked")?.value || "staged";
       $("#cl-mode-hint").textContent = HINT[m] + " " + ENG[$("#cl-engine").value];
+      $("#cl-form .beta-note")?.classList.toggle("hidden", m === "staged");  // bu yöntem yerel küçük modele göre kuruldu
       $(".cl-steps-desc").classList.toggle("hidden", m !== "modular");
       $("#cl-start").textContent = m === "free" ? "Tasarla ve başla" : "Planla ve başla";
     };
@@ -130,7 +151,7 @@
         ${d.meta.assembly_step ? outBox({ step: d.meta.assembly_step }) : ""}
         ${(d.meta.assembly_missing || []).length ? `<p class="muted">Montaj STEP'inde olmayan parçalar: ${esc(d.meta.assembly_missing.join(", "))}</p>` : ""}
         ${d.meta.last_error ? `<p class="bad">${esc(d.meta.last_error)}</p>` : ""}
-        ${d.meta.mode === "free" || d.meta.mode === "modular" ? freeBox(d.meta) : ""}
+        ${["free", "modular", "staged"].includes(d.meta.mode) ? freeBox(d.meta) : ""}
       </div>
       <div class="cl-tree">${rows}</div>`;
     const act = (a, body) => async () => {
@@ -151,9 +172,11 @@
     const rep = meta.free_report || {};
     const crit = rep.critical || [], warn = rep.warnings || [];
     return `<div class="cl-free">
-      <div class="muted">${meta.mode === "modular" ? "Alt montajlı serbest tasarım" : "Serbest tasarım"} · motor: ${meta.engine === "solidworks" ? "SolidWorks (özellik ağacı)" : "CadQuery STEP"}${meta.size_mm ? " · boyut " + fmt(meta.size_mm) + " mm" : ""}</div>
+      <div class="muted">${meta.mode === "staged" ? "Aşamalı ajanlar" : meta.mode === "modular" ? "Alt montajlı serbest tasarım" : "Serbest tasarım"} · motor: ${meta.engine === "solidworks" ? "SolidWorks (özellik ağacı)" : "CadQuery STEP"}${meta.size_mm ? " · boyut " + fmt(meta.size_mm) + " mm" : ""}</div>
       ${crit.length ? `<details open><summary class="bad">${crit.length} kritik sorun (Devam et ile model düzeltir)</summary><ul>${crit.slice(0, 12).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details>` : (meta.assembly_step ? `<div class="ok">Denetim temiz: çakışma ve havada parça yok</div>` : "")}
       ${warn.length ? `<details><summary>${warn.length} uyarı</summary><ul>${warn.slice(0, 12).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details>` : ""}
+      ${(meta.parts_list || []).length ? `<details open><summary>Parça listesi</summary><table class="cl-bom"><thead><tr><th>Parça</th><th>Adet</th><th>Malzeme</th><th>Üretim</th></tr></thead><tbody>${meta.parts_list.map((x) => `<tr><td>${esc(x.ad)}</td><td>${esc(String(x.adet))}</td><td>${esc(x.malzeme)}</td><td>${esc(x.uretim)}</td></tr>`).join("")}</tbody></table></details>` : ""}
+      ${(meta.assembly_steps || []).length ? `<details open><summary>Montaj sırası</summary><ol>${meta.assembly_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol></details>` : ""}
       ${(meta.research_sources || []).length ? `<details><summary>İnternet araştırması: ${meta.research_sources.length} kaynak</summary><ul>${meta.research_sources.slice(0, 12).map((u) => `<li><code>${esc(u)}</code></li>`).join("")}</ul></details>` : ""}
       ${meta.sw_assembly ? `<div class="muted">SolidWorks montajı: <code>${esc(meta.sw_assembly)}</code>${meta.parasolid ? ` · Parasolid: <code>${esc(meta.parasolid)}</code>` : ""}</div>` : ""}
       ${meta.sw_native ? `<details><summary>SolidWorks özellikleriyle kurulan: ${meta.sw_native.native.length} parça · içe aktarılan: ${meta.sw_native.imported.length + meta.sw_native.failed.length}</summary>

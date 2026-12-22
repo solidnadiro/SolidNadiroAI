@@ -145,7 +145,9 @@ def _preview(data: bytes) -> dict:
     iso = sum(1 for v in out if v["iso"])
     out_dims = [d for v in out for d in v["dims"]]
     dims = len(out_dims)
-    return {"ok": True, "size": [w, h], "views": out, "groups": suggest_groups(out_dims),
+    sheet = [t["text"].strip() for t in texts if re.search(r"[A-Za-zÇĞİÖŞÜçğıöşü]{3,}", t["text"])
+             and t.get("angle", 0) == 0 and t.get("conf", 0) > 0.8]
+    return {"ok": True, "size": [w, h], "views": out, "units": dp.detect_units(texts), "texts": sheet[:40], "groups": suggest_groups(out_dims),
             "title_block": [round(c / s) for c in title] if title else None,
             "warnings": preflight_image((w, h), out, dims, iso)}
 

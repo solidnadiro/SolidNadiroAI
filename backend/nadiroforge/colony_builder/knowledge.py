@@ -133,6 +133,39 @@ CARDS = {
 }
 
 
+# Temel mekanizmalar: ne neye nasıl bağlanır. Aşamalı montajın araştırma ajanı bu listeden ve internetten seçer.
+MECHANISMS = {
+    "motor": ("motor|fan|pervane|pompa|tahrik|servo|step",
+              "Motor: ön yüzü (mil çıkan yüz) braket ya da plakaya vidalanır, mil plakadaki delikten geçip öne çıkar. "
+              "Yatay eksenli işte motor gövdesi yatay durur."),
+    "pervane": ("pervane|fan|kanat|çark|cark|impeller|tekerlek|teker|volan|kasnak|dişli|disli",
+                "Dönen parça (pervane, dişli, kasnak, tekerlek): ortasında göbek vardır, göbek deliği milin UCUNA geçer. "
+                "Göbek boyu en az mil çapının 1,5 katı, göbek çapı en az 2 katı. Çevresinde dönme boşluğu kalır."),
+    "mil": ("mil|şaft|saft|aks|rulman|yatak|krank",
+            "Uzun mil iki yerden yataklanır: iki yan duvarda rulman ya da burç, mil ikisinin de içinden geçer."),
+    "braket": ("braket|ayak|taban|gövde|govde|şase|sase|destek|stand|tutucu|fan",
+               "Taban en altta yere oturur. Dikey braketin tabana basan yatay bir ayağı/flanşı olur ve 2-4 vidayla tabana vidalanır."),
+    "vida": ("vida|cıvata|civata|kapak|plaka|sök|sok|kutu",
+             "Sökülebilir düz yüzeyler: ince parçada geçiş deliği, kalın parçada kılavuz delik, 2-4 vida. "
+             "Vida kenardan en az 1,5 çap içeride. Kapak gövdenin üst ağzına oturur, köşelerden vidalanır."),
+    "kaynak": ("kaynak|şase|sase|profil|çerçeve|cerceve|masa|raf", "Profil/sac çerçeve: uç uca ya da yüz yüze kaynak (oturma)."),
+    "mentese": ("menteşe|mentese|kapı|kapi|katlan|mafsal|kol|pim|eklem",
+                "Mafsal: iki parçanın kulaklarından ortak bir pim geçer; pim bir parçaya sıkı, ötekine boşluklu."),
+    "kizak": ("kızak|kizak|ray|lineer|kayar|çekmece|cekmece|vidalı mil|eksen",
+              "Doğrusal hareket: iki paralel ray/mil, üstünde kayan araba; hareketi aradaki vidalı mil ya da kayış verir."),
+    "kayis": ("kayış|kayis|kasnak|zincir|konvey", "Kayış/zincir: iki kasnak aynı düzlemde, eksenleri paralel; biri motor milinde."),
+    "gecme": ("boru|tüp|tup|direk|sap|çubuk|cubuk|soket", "Çubuk/boru: taşıyan parçadaki sokete en az 1 çap derinlikte girer."),
+}
+
+
+def mechanisms_for(*texts: str, limit: int = 5) -> str:
+    """Ürün tarifine uyan temel bağlantı bilgileri (küçük modelin bağlamına sığacak kadar)."""
+    t = " ".join(str(x or "") for x in texts).lower()
+    puan = sorted(((len(set(re.findall(pat, t))), -i, txt) for i, (pat, txt) in enumerate(MECHANISMS.values())), reverse=True)
+    sec = [txt for n, _i, txt in puan if n][:limit]
+    return "\n".join(f"- {x}" for x in sec or [MECHANISMS["braket"][1], MECHANISMS["vida"][1]])
+
+
 def cards_for(*texts: str, limit: int = 3) -> str:
     """Parçanın adı/açıklaması/şablon türüne göre en çok `limit` kart (küçük model için kısa bağlam)."""
     t = " ".join(str(x or "") for x in texts).lower()

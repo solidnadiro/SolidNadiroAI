@@ -352,7 +352,7 @@ class ColonyEngine:
     # ------------------------------------------------------------ 4) montajcı
     def assemble(self, force_place: bool = False) -> dict:
         tree = self.load()
-        if tree["project_meta"].get("mode") == "free":  # serbest tasarımda yerleşimi programın kendisi verir
+        if tree["project_meta"].get("mode") in ("free", "modular", "staged"):  # serbest tasarımda yerleşimi programın kendisi verir
             step = tree["project_meta"].get("assembly_step")
             return {"ok": bool(step and os.path.exists(step)), "step": step,
                     **({} if step else {"error": "Montaj henüz üretilmedi: Devam et"})}

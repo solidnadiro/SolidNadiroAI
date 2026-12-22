@@ -6,14 +6,16 @@ import re
 import json
 import logging
 import os
+import shutil
 import threading
 import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -437,6 +439,25 @@ def render_gallery():
     return {"items": studio.gallery()}
 
 
+@app.post("/api/photo/pdf")
+async def photo_pdf(file: UploadFile = File(...)):
+    """PDF teknik resim: sayfa sayısı döner, sayfalar /api/photo/pdf/{id}/{sayfa} ile görsel olarak alınır."""
+    from . import pdf_pages
+    try:
+        return {"ok": True, **await asyncio.to_thread(pdf_pages.add, await file.read())}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:200]}
+
+
+@app.get("/api/photo/pdf/{pid}/{page}")
+def photo_pdf_page(pid: str, page: int, size: int = 3600):
+    from . import pdf_pages
+    try:
+        return Response(pdf_pages.render(pid, page, size), media_type="image/png")
+    except (FileNotFoundError, ValueError) as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=404)
+
+
 @app.post("/api/photo/preview")
 async def photo_preview(file: UploadFile = File(...), overrides: str = Form("")):
     """Kurmadan önce: bulunan görünüşler, okunan ölçüler ve uyarılar (görsel model çağrılmaz).
@@ -558,7 +579,7 @@ def _colony_start(slug: str, d, fn_name: str, prompt: str = "", name: str = "", 
         from .colony_builder import tree as CT
         meta = CT.load(d / "project_tree.json")["project_meta"]
         mode, engine = meta.get("mode", ""), engine or meta.get("engine", "")
-    if mode in ("free", "modular") and not demo:
+    if mode in ("free", "modular", "staged") and not demo:
         return _free_start(slug, d, fn_name, prompt, name, engine or "cadquery", mode=mode)
     eng = ColonyEngine(d, llm=FakeLLM() if demo else lmstudio_llm("smart"), emit=HUB.emit)  # bulut seçiliyse planı güçlü model yapar, yoksa yerel
     if not demo:
@@ -611,7 +632,10 @@ def _free_start(slug: str, d, fn_name: str, prompt: str, name: str, engine: str,
             res: dict = {"ok": True}
             if fn_name in ("run", "resume") or not meta.get("assembly_step"):
                 from .colony_builder import modular_design as MD
-                designer = MD.design if (meta.get("mode") or mode) == "modular" else FD.design
+                from .colony_builder import staged_design as SD
+                designer = {"modular": MD.design, "staged": SD.design}.get(meta.get("mode") or mode, FD.design)
+                if designer is SD.design:
+                    eng.llm = lmstudio_llm("fast")  # küçük model için kuruldu; bulutta güçlü modelin günlük kotası harcanmaz
                 res = designer(d, prompt or meta.get("prompt", ""), eng.llm, cad_python(), worker_script("free_asm.py"),
                                 log, name=name or meta.get("name", ""), research_llm=lmstudio_llm("fast", role="research"),
                                 engine=engine, should_stop=eng.pause.is_set,
@@ -647,7 +671,7 @@ def _free_start(slug: str, d, fn_name: str, prompt: str, name: str, engine: str,
         finally:
             COLONY.pop(slug, None)
             HUB.emit({"type": "colony", "project": slug, "running": False})
-    titles = {"run": "Alt montajlı tasarım" if mode == "modular" else "Serbest montaj tasarımı", "resume": "Serbest montaj (devam)", "solidworks": "SolidWorks montajı",
+    titles = {"run": "Aşamalı montaj tasarımı" if mode == "staged" else "Alt montajlı tasarım" if mode == "modular" else "Serbest montaj tasarımı", "resume": "Serbest montaj (devam)", "solidworks": "SolidWorks montajı",
               "assemble": "Montaj STEP'i", "place": "Montaj STEP'i"}
     job = JOBS.start(titles.get(fn_name, "Serbest montaj"), run, source="colony")
     return {"ok": True, "slug": slug, "job": job}
@@ -677,6 +701,32 @@ def colony_projects():
     return {"ok": True, "projects": list_projects(), "running": list(COLONY)}
 
 
+@app.post("/api/colony/parts")
+async def colony_parts(files: list[UploadFile] = File(...)):
+    """Kullanıcının kendi STEP parçaları: tek tek parçalara ayrılır ve ölçülür; tasarımda aynen kullanılır."""
+    from . import cad_env
+    from .colony_builder import free_design as FD
+    from .colony_builder.engine import cad_python, worker_script
+    if not cad_env.installed():
+        return {"ok": False, "need_env": True, "error": "Önce modelleme ortamını indirin"}
+    pid = uuid.uuid4().hex[:12]
+    d = paths.OUTPUT_DIR() / "import" / f"parcalar_{pid}"
+    raw = d / "kaynak"
+    raw.mkdir(parents=True, exist_ok=True)
+    srcs = []
+    for i, f in enumerate(files):
+        name = Path(f.filename or "parca.step").name
+        if Path(name).suffix.lower() not in (".step", ".stp"):
+            return {"ok": False, "error": f"Yalnız STEP eklenebilir: {name}"}
+        t = raw / f"{i:02d}_{name}"
+        t.write_bytes(await f.read())
+        srcs.append(t)
+    res = await asyncio.to_thread(FD.split_parts, cad_python(), worker_script("part_split.py"), d, srcs)
+    if not res.get("ok"):
+        return {"ok": False, "error": "STEP okunamadı: " + str(res.get("error"))[:300]}
+    return {"ok": True, "id": pid, "parts": res["parts"]}
+
+
 @app.post("/api/colony/new")
 def colony_new(body: dict):
     from . import cad_env
@@ -691,9 +741,15 @@ def colony_new(body: dict):
     if not prompt:
         return {"ok": False, "error": "Ürünü tarif edin"}
     name = str(body.get("name") or "").strip() or (prompt[:40] if not demo else "Örnek rulmanlı yatak")
+    pid = str(body.get("parts") or "")
+    src = paths.OUTPUT_DIR() / "import" / f"parcalar_{pid}"
+    if pid and not (re.fullmatch(r"[0-9a-f]{12}", pid) and (src / "parcalar.json").exists()):
+        return {"ok": False, "error": "Eklenen parçalar bulunamadı; STEP'leri yeniden ekleyin"}
     d = new_project_dir(name)
+    if pid:
+        shutil.copytree(src, d / "cots_step", ignore=shutil.ignore_patterns("kaynak"), dirs_exist_ok=True)
     want = body.get("mode", "free")
-    mode = "steps" if demo else ("modular" if want in ("modular", "steps") else "free")
+    mode = "steps" if demo else ("staged" if want == "staged" else "modular" if want in ("modular", "steps") else "free")
     engine = "solidworks" if body.get("engine") == "solidworks" else "cadquery"
     return _colony_start(d.name, d, "run", prompt, name, demo, mode=mode, engine=engine)
 

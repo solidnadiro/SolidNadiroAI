@@ -52,10 +52,12 @@ nf.nema_motor(17|23|14|11, L, mil_L=24): gövde Z=0..L, mil +Z (L+2'den başlar)
 nf.disli(m, z, b, delik): gerçek involüt düz dişli, eksen Z | nf.gt2_kasnak(z, b=6, delik=5)
 nf.sigma_profil(20|30|40|45, L): T kanallı alüminyum profil, kesit XY ortalı, Z=0..L
 nf.kutu_profil(a, b, t, L) | nf.boru(D, t, L) | nf.mil(d, L) | nf.lama(g, t, L): X boyunca L, alt yüz Z=0
-nf.hazir_parca("dosya.step"): araştırmada indirilen hazır STEP (listesi aşağıda verilirse)
+nf.hazir_parca("dosya.step"): kullanıcının eklediği ya da araştırmada indirilen STEP (yalnız aşağıda listelenenler)
+nf.boy_degistir(sekil, "Z", kesit, fark): hazır parçanın boyunu özelliklerini bozmadan uzatır (fark > 0) / kısaltır (< 0)
 montaj = nf.Montaj("Ürün adı")
 montaj.ekle(ad, sekil, renk="govde", malzeme="", yer=(x, y, z), don=(rx, ry, rz), kategori="", not_="")
 montaj.kopya(ad, yer, don)   montaj.izin(a, b)   montaj.bagla(a, b)
+izin/bagla yalnız iki parça adı alır; mate değildir, parçayı taşımaz. Konumu yalnız yer/don belirler.
 kategori: "profil", "sac", "baglanti", "rulman", "motor", "mil", "elektronik", "" (serbest)
 """
 
@@ -88,7 +90,31 @@ havada kalan parçayı bağlandığı parçaya oturt, geçersiz katıyı basitle
 ```python
 {code}
 ```
+{api}
 Yalnız düzeltilmiş TAM programı tek bir ```python``` bloğu olarak döndür."""
+
+SAME = """
+DİKKAT: Aynı hata önceki turda da vardı, düzeltmen işe yaramadı. Aynı satırı yeniden yazma: o çağrıyı bırak,
+yukarıdaki kütüphane listesinde olan bir yolla ya da düz cadquery ile yap."""
+
+CONT = """Yanıtın yarıda kesildi. Kaldığın yerden, son satırı tekrar etmeden devam et; yalnız kodun kalanını tek bir
+```python``` bloğunda döndür."""
+
+
+def ask_code(llm: LLM, prompt: str, max_tokens: int) -> str:
+    """Kod ister; yanıt çıktı sınırında kesildiyse (kod bloğu kapanmadıysa) bir kez kalanını ister ve birleştirir."""
+    msgs = [{"role": "user", "content": prompt}]
+    text = re.sub(r"<think>.*?</think>", "", llm(msgs, max_tokens) or "", flags=re.S)
+    if text.count("```") % 2 == 1:
+        rest = llm(msgs + [{"role": "assistant", "content": text}, {"role": "user", "content": CONT}], max_tokens) or ""
+        rest = re.sub(r"<think>.*?</think>", "", rest, flags=re.S)
+        m = re.search(r"```(?:python|py)?[ \t]*\n(.*?)(?:```|\Z)", rest, re.S)
+        tail = m.group(1) if m else rest
+        last = text.rsplit("\n", 1)[-1]
+        if last.strip() and tail.lstrip().startswith(last.strip()):  # yarım satırı baştan yazmış
+            text = text[: len(text) - len(last)]
+        text = text + tail.rstrip() + "\n```"
+    return text
 
 
 def code_from(text: str) -> str:
@@ -119,7 +145,12 @@ def run_code(python: Path, worker: Path, code_path: Path, out_dir: Path, cots: P
 
 def issues_text(res: dict) -> str:
     if not res.get("ok"):
-        return f"Program hata verdi: {res.get('error')}\n{res.get('line', '')}\n{res.get('trace', '')}"[:3000]
+        out = f"Program hata verdi: {res.get('error')}"
+        if res.get("source"):
+            out += f"\nHatalı satır: {res['source']}"
+        if res.get("hint"):
+            out += f"\n{res['hint']}"
+        return (out + f"\n{res.get('line', '')}\n{res.get('trace', '')}")[:3000]
     lines = [f"- KRİTİK: {x}" for x in res.get("critical") or []][:30]
     lines += [f"- uyarı: {x}" for x in res.get("warnings") or []][:10]
     return "\n".join(lines)
@@ -148,6 +179,37 @@ def write_tree(proj: Path, meta: dict, res: dict) -> dict:
     return tree
 
 
+def split_parts(python: Path, worker: Path, out_dir: Path, files: list[Path]) -> dict:
+    """Kullanıcının STEP'lerini tek tek parçalara ayırır ve ölçer; listeyi out_dir/parcalar.json'a yazar."""
+    try:
+        p = subprocess.run([str(python), "-I", str(worker), str(out_dir), *map(str, files)], capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=300,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "STEP 5 dakikada okunamadı"}
+    line = next((ln for ln in p.stdout.splitlines() if ln.startswith("@@JSON")), None)
+    res = json.loads(line[6:]) if line else {"ok": False, "error": (p.stderr or p.stdout)[-400:]}
+    if res.get("ok"):
+        (out_dir / "parcalar.json").write_text(json.dumps(res["parts"], ensure_ascii=False, indent=1), encoding="utf-8")
+    return res
+
+
+def user_parts_text(proj: Path) -> str:
+    """Kullanıcının eklediği STEP parçaları (cots_step/parcalar.json): modele ad, ölçü ve oturma yüzeyleri."""
+    f = proj / "cots_step" / "parcalar.json"
+    if not f.exists():
+        return ""
+    lines = ["", "# Kullanıcının parçaları (gerçek geometri; nf.hazir_parca(\"dosya\") ile AYNEN kullan, yerine yenisini "
+             "modelleme)", "Yerel koordinat: ana eksen Z, orijinden geçer, alt uç Z=0. kutu = [x0, y0, z0, x1, y1, z1] mm."]
+    for p in json.loads(f.read_text(encoding="utf-8")):
+        cyl = "; ".join(f"Ø{c['cap']:g} {c['tur']}" + (f" @({c['x']:g},{c['y']:g})" if abs(c["x"]) + abs(c["y"]) > 0.05 else "")
+                        + f" z {c['z'][0]:g}..{c['z'][1]:g}" for c in p.get("silindirler") or [])
+        duz = ", ".join(f"{z:g}" for z, _ in p.get("duzler") or [])
+        lines.append(f"- {p['file']} (dosyada {p['adet']} adet): kutu {p['kutu']}, hacim {p['hacim']:g} mm³"
+                     + (f"; silindirler: {cyl}" if cyl else "") + (f"; düz yüzler z = {duz}" if duz else ""))
+    return "\n".join(lines)
+
+
 def research_text(proj: Path, prompt: str, meta: dict, llm: LLM, research_llm: LLM | None, use_research: bool,
                   log: Callable[[str], None]) -> tuple[Path, str]:
     """İnternet araştırması (bir kez; meta'ya yazılır) ve modele verilecek katalog notu metni."""
@@ -166,8 +228,10 @@ def research_text(proj: Path, prompt: str, meta: dict, llm: LLM, research_llm: L
                                                    encoding="utf-8")
         except Exception as e:  # noqa: BLE001
             log(f"Araştırma atlandı: {e}")
-    steps = sorted(x.name for x in cots.glob("*.st*p")) if cots.exists() else []
-    rtxt = ""
+    rtxt = user_parts_text(proj)
+    pj = cots / "parcalar.json"
+    own = {p["file"] for p in json.loads(pj.read_text(encoding="utf-8"))} if pj.exists() else set()
+    steps = sorted(x.name for x in cots.glob("*.st*p") if x.name not in own) if cots.exists() else []
     if notes:
         rtxt += "\n# İnternet araştırması (katalog notu, kaynaklı)\n" + notes[:6000]
     if steps:
@@ -193,17 +257,21 @@ def design(proj: Path, prompt: str, llm: LLM, python: Path, worker: Path, log: C
     code = code_path.read_text(encoding="utf-8") if code_path.exists() and old else ""
     res: dict = {}
     best: tuple[int, dict, str] | None = None
+    prev_err = ""
     for rnd in range(rounds + 1):
         if should_stop and should_stop():
             log("Duraklatıldı")
             break
         if not code:
             log("🧠 Ürün tasarlanıyor (serbest tasarım)")
-            code = code_from(llm([{"role": "user", "content": DESIGN.format(
-                rules=RULES, api=API, prompt=prompt, research=rtxt)}], 14000))
+            code = code_from(ask_code(llm, DESIGN.format(rules=RULES, api=API, prompt=prompt, research=rtxt), 14000))
         elif res:
             log(f"🔧 Düzeltme turu {rnd}: {len(res.get('critical') or []) or 'hata'} sorun modele verildi")
-            code = code_from(llm([{"role": "user", "content": REPAIR.format(issues=issues_text(res), code=code)}], 14000))
+            err = str(res.get("error") or "")
+            code = code_from(ask_code(llm, REPAIR.format(
+                issues=issues_text(res) + (SAME if err and err == prev_err else ""), code=code,
+                api=API + user_parts_text(proj)), 14000))
+            prev_err = err
         code_path.write_text(code, encoding="utf-8")
         (proj / f"model_tur{rnd}.py").write_text(code, encoding="utf-8")
         log("⚙ Program çalıştırılıyor ve denetleniyor")

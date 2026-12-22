@@ -12,7 +12,7 @@ hiddenimports = (collect_submodules("uvicorn")
                  + collect_submodules("nadiroforge", filter=lambda n: not n.endswith("scene_blender"))
                  + ["win32com", "win32com.client", "pythoncom", "pywintypes"])
 # PyTorch/transformers pakete girmez: RAG gömmesi ONNX Runtime ile (models/onnx, kurulumla gelir).
-for pkg in ("chromadb", "mcp", "tokenizers", "onnxruntime", "posthog", "pydantic_settings", "comtypes", "openpyxl", "pypdf", "rapidocr_onnxruntime", "cv2", "pyclipper", "shapely"):
+for pkg in ("chromadb", "mcp", "tokenizers", "onnxruntime", "posthog", "pydantic_settings", "comtypes", "openpyxl", "pypdf", "pypdfium2", "pypdfium2_raw", "rapidocr_onnxruntime", "cv2", "pyclipper", "shapely"):
     try:
         d, b, h = collect_all(pkg)
         datas += d; binaries += b; hiddenimports += h

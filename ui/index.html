@@ -60,7 +60,7 @@
     <div id="attach-chip" class="attach hidden"><span id="attach-name"></span><button type="button" id="attach-x">×</button></div>
     <div class="row">
       <label class="icon" title="Görsel, STEP ya da makro ekle"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-        <input type="file" id="file" accept="image/*,.step,.stp,.igs,.iges,.x_t,.x_b,.swp,.swb,.bas" hidden></label>
+        <input type="file" id="file" accept="image/*,.pdf,.step,.stp,.igs,.iges,.x_t,.x_b,.swp,.swb,.bas" hidden></label>
       <button type="button" id="btn-deep" class="icon deep" title="Derin düşünme: karmaşık resim ve makine tasarımında daha dikkatli (daha yavaş)">
         <svg viewBox="0 0 24 24"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg></button>
       <button type="button" id="btn-colony" class="icon" title="Büyük montaj modu: ürün ağacını çıkarıp parçaları tek tek modeller">
@@ -77,9 +77,10 @@
 <section id="view-photo" class="view pane hidden">
   <p class="beta-note">Deneysel özellik: oluşan parçanın ölçülerini kontrol edin.</p>
   <label id="photo-drop" class="dropbox">
-    <input type="file" id="photo-file" accept="image/*" hidden>
-    <div id="photo-preview"><b>Teknik resim ya da el çizimi</b><span class="muted">Tıkla, sürükle-bırak ya da Ctrl+V</span></div>
+    <input type="file" id="photo-file" accept="image/*,.pdf" hidden>
+    <div id="photo-preview"><b>Teknik resim ya da el çizimi</b><span class="muted">Görsel ya da PDF: tıkla, sürükle-bırak ya da Ctrl+V</span></div>
   </label>
+  <div id="photo-pages" class="pv-pages hidden"></div>
   <div id="photo-stage" class="hidden"></div>
   <div id="photo-tools" class="row left hidden">
     <label class="check" title="Görünüş kutularını taşıyın, köşeden boyutlandırın, boş yere sürükleyerek yeni kutu çizin; her kutuyu Ön, Üst, Sağ, Sol ya da İzometri diye etiketleyin">
@@ -103,6 +104,10 @@
     <table class="grid pv-map"><thead><tr><th>Ölçü</th><th>Görünüş</th><th>Yön</th><th>Değişken</th><th>Kullan</th></tr></thead>
       <tbody></tbody></table>
   </details>
+  <div id="photo-unit" class="row left hidden"><span>Resmin birimi</span>
+    <div class="seg"><input type="radio" name="photo-unit" id="pu-mm" value="mm" checked><label for="pu-mm">mm</label>
+      <input type="radio" name="photo-unit" id="pu-inch" value="inch"><label for="pu-inch">inç</label></div>
+    <span class="muted" id="photo-unit-note"></span></div>
   <label class="field">Not <span class="hint">isteğe bağlı</span>
     <input id="photo-hint" placeholder="ör. malzeme kalınlığı 8 mm, 1. açı izdüşüm"></label>
   <div id="photo-check" class="hidden"></div>

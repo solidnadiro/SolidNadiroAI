@@ -168,6 +168,11 @@ def build_in_solidworks(bridge, tree_path: str | Path, keep_open: bool = True, p
                 d = sw.GetOpenDocumentByName(path)
                 if d is not None and qi(d, "IModelDoc2").Visible:
                     bridge._close(qi(d, "IModelDoc2"))
+        if keep_open:  # parça pencereleri kapanınca başka belge öne geçebilir: montaj önde kalsın
+            with contextlib.suppress(Exception):
+                d = sw.GetOpenDocumentByName(top)
+                if d is not None:
+                    sw.ActivateDoc3(m(qi(d, "IModelDoc2"), "GetTitle"), False, 2, 0)
         xt = made.pop("__parasolid__", "")
         return {"ok": not errors, "assembly": top, "parts": len(parts), "sub_assemblies": len(made), "errors": errors[:30],
                 "parasolid": xt}

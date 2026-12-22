@@ -8,6 +8,7 @@ Tek bir görsel model bütün paftayı küçültülmüş hâlde okurken ölçül
 """
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
 
@@ -17,6 +18,35 @@ log = logging.getLogger("nadiroforge.pipeline")
 _OCR = None
 
 NUM_RE = re.compile(r"^(?:[ØøΦφ⌀]|R|M|\d)[\d.,xX×°]*\d?$")
+INCH = 25.4
+# PDF'ten gelen sayfanın kendi yazıları ((en, boy), yazılar): varsa OCR yerine bunlar kullanılır
+_PDF_TEXTS: contextvars.ContextVar = contextvars.ContextVar("pdf_texts", default=None)
+# Çalışan işin resim birimi ("mm" | "inch"). İnç resimde okunan ölçüler görünüşlere yazılırken mm'ye çevrilir,
+# bundan sonraki bütün adımlar (ölçek, profil, model) hep mm görür. Önizleme ham değeri gösterir.
+UNIT: contextvars.ContextVar[str] = contextvars.ContextVar("drawing_unit", default="mm")
+
+
+def to_mm(text: str, unit: str | None = None) -> str:
+    """Okunan ölçü yazısını mm'ye çevirir: 'Ø0.75' -> 'Ø19.05'. Açı (°) ve diş (M8) değişmez."""
+    if (unit or UNIT.get()) != "inch" or "°" in text or text.startswith("M"):
+        return text
+    m = re.match(r"^(\d+[xX×])?([ØR]?)(\d+(?:\.\d+)?)$", text)
+    if not m:
+        return text
+    return f"{m.group(1) or ''}{m.group(2)}{round(float(m.group(3)) * INCH, 4):g}"
+
+
+def detect_units(texts: list[dict]) -> str:
+    """Antetteki/notlardaki birim: 'UNITS: INCH', 'dimensions are in inches', ya da inç işaretli (") ölçüler."""
+    words = [str(t.get("text", "")) for t in texts]
+    if any(re.search(r"\b(inch(es)?|inç|IN\.)(?!\w)", w, re.I) for w in words):
+        # iki birimli antet ("INCH [MM]") ana birimi önce yazar
+        both = next((w for w in words if re.search(r"\binch", w, re.I) and re.search(r"\bmm\b|millimet", w, re.I)), "")
+        if both and re.search(r"\bmm\b|millimet", both, re.I).start() < re.search(r"\binch", both, re.I).start():
+            return "mm"
+        return "inch"
+    marked = sum(1 for w in words if re.fullmatch(r"\W?\d*[.,]?\d+\s*[\"”″]", w.strip()))
+    return "inch" if marked >= 2 else "mm"
 
 
 # Kullanıcının Resim sekmesinde düzelttikleri (orijinal görsel pikselinde): görünüş kutuları + etiketleri ve
@@ -49,8 +79,25 @@ def _ocr():
     return _OCR
 
 
+def _embedded(data: bytes):
+    """pdf_pages.render'ın PNG içine koyduğu yazı katmanı -> ((en, boy), yazılar) ya da None."""
+    if b"nf.texts" not in data[:4096]:
+        return None
+    try:
+        import io
+        import json
+        from PIL import Image
+        im = Image.open(io.BytesIO(data))
+        rows = [t for t in json.loads(im.text["nf.texts"]) if isinstance(t.get("text"), str) and len(t["box"]) == 4]
+        return (im.size, rows) if sum(bool(re.search(r"\d", t["text"])) for t in rows) >= 3 else None
+    except Exception as e:  # noqa: BLE001
+        log.warning("PDF yazı katmanı: %s", e)
+        return None
+
+
 def _load(data: bytes):
     import cv2
+    _PDF_TEXTS.set(_embedded(data))
     arr = np.frombuffer(data, np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if img is None:
@@ -78,8 +125,15 @@ def upscale(img, target: int = 2400):
 
 
 def read_texts(img, angles=(0, 90, 45, -45)) -> list[dict]:
-    """OCR'ı birkaç açıda çalıştırır (yatay, dikey, eğik çap/yarıçap yazıları); tekrarları birleştirir."""
+    """OCR'ı birkaç açıda çalıştırır (yatay, dikey, eğik çap/yarıçap yazıları); tekrarları birleştirir.
+    Sayfa PDF'ten geldiyse yazılar PDF'in kendisinden alınır (birebir doğru, OCR gerekmez)."""
     import cv2
+    own = _PDF_TEXTS.get()
+    if own:
+        (w, h), rows = own
+        k = img.shape[1] / w
+        if abs(img.shape[0] / h - k) < 0.01 * k:  # sayfanın tamamı (kırpıntı değil)
+            return [{**t, "box": [v * k for v in t["box"]], "crop": True} for t in rows]
     H, W = img.shape[:2]
     out: list[dict] = []
     for ang in angles:
@@ -134,11 +188,14 @@ def read_texts(img, angles=(0, 90, 45, -45)) -> list[dict]:
 def _clean_dim(s: str) -> str | None:
     s = s.replace(" ", "").replace("⌀", "Ø").replace("ø", "Ø").replace("Φ", "Ø").replace("φ", "Ø").replace("ф", "Ø").replace("@", "Ø")
     s = s.replace(",", ".")
+    if re.fullmatch(r"[ØR]?\d*\.?\d+[\"”″]", s):  # inç işareti
+        s = s[:-1]
+    s = re.sub(r"^([ØR]?)\.(?=\d)", r"\g<1>0.", s)  # ".93" -> "0.93"
     if re.match(r"^[Oo]\d", s):  # Ø çoğu yazı tipinde O okunur
         s = "Ø" + s[1:]
-    if re.match(r"^0\d+(?:\.\d+)?$", s) and len(s) >= 3:  # "060" -> Ø60 (OCR Ø işaretini 0 okur)
+    if re.match(r"^0(?:[1-9]\d*|0)(?:\.\d+)?$", s) and len(s) >= 3 and s != "00":  # "060" -> Ø60 (OCR Ø işaretini 0 okur)
         s = "Ø" + s[1:]
-    if not re.search(r"\d", s) or not NUM_RE.match(s):
+    if not re.search(r"\d", s) or not NUM_RE.match(s) or re.match(r"^00\d", s):  # "001": parça/sayfa numarası
         return None
     return s
 
@@ -271,6 +328,12 @@ def find_views(img, texts: list[dict]) -> list[dict]:
                         or abs((t["box"][0] + t["box"][2]) / 2 - x) > 3 * r or abs((t["box"][1] + t["box"][3]) / 2 - y) > 3 * r]
             texts.append({"text": str(a["text"]).strip(), "conf": 1.0, "box": [x - hw, y - hh, x + hw, y + hh],
                           "vertical": vert, "angle": 90 if vert else 0, "user": True})
+    # antet alanı: "SHEET NUMBER:" gibi iki noktayla biten etiketin hemen altındaki sayı ölçü değildir
+    labels = [t["box"] for t in texts if re.search(r"[A-Za-zÇĞİÖŞÜçğıöşü]{3,}.*:$", t["text"].strip())]
+
+    def _antet(b):
+        th = b[3] - b[1]
+        return any(abs(b[0] - q[0]) < 1.5 * th and 0 <= b[1] - q[1] < 3 * th for q in labels)
     for v in views:
         x0, y0, x1, y1 = v["box"]
         cx, cy = (x0 + x1) / 2 / W, (y0 + y1) / 2 / H
@@ -280,11 +343,11 @@ def find_views(img, texts: list[dict]) -> list[dict]:
         for t in texts:
             tx, ty = (t["box"][0] + t["box"][2]) / 2, (t["box"][1] + t["box"][3]) / 2
             if _nearest_view(views, tx, ty, W, H) is v:
-                d = _clean_dim(t["text"])
+                d = None if not t.get("user") and _antet(t["box"]) else _clean_dim(t["text"])
                 if d and _OVR["skip"] and _skipped(d, tx, ty, ksc, kyc):
                     continue  # kullanıcı devre dışı bıraktı (ör. gizli/ince çizgiye ait ölçü)
                 if d:
-                    dims.append({"text": d, "vertical": t["vertical"], "x": round(tx - x0), "y": round(ty - y0),
+                    dims.append({"text": to_mm(d), "vertical": t["vertical"], "x": round(tx - x0), "y": round(ty - y0),
                                  "tb": [float(c) for c in t["box"]],
                                  "th": float(min(t["box"][2] - t["box"][0], t["box"][3] - t["box"][1])),
                                  # en/boy ~1: çapraz (leader) yazısı, ölçü çizgisi yok

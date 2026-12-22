@@ -246,7 +246,7 @@ def test_photo_model_path_creates_review(monkeypatch):
     calls = []
     monkeypatch.setattr(ag, "_vision", lambda imgs, prompt, mt=4000, deep=False: calls.append(prompt) or
                         "Plaka.\n```json\n" + _j.dumps(bp) + "\n```")
-    monkeypatch.setattr(A, "_tiles", lambda raw: ["x"])
+    monkeypatch.setattr(A, "_tiles", lambda raw, **k: ["x"])
     monkeypatch.setattr(A, "_shrink", lambda raw, mime: (b"x", mime))
     res = ag._photo_model(b"img", "image/png", "", {})
     assert res["ok"] and res.get("pending_approval_id") and len(calls) == 1
@@ -266,7 +266,7 @@ def test_photo_model_repairs_bad_outer_size(monkeypatch):
                         "dims": [{"text": t, "x": i, "y": i} for i, t in enumerate(("50", "30", "8"))]}]})
     outs = iter([bad, good])
     monkeypatch.setattr(ag, "_vision", lambda *a, **k: "```json\n" + _j.dumps(next(outs)) + "\n```")
-    monkeypatch.setattr(A, "_tiles", lambda raw: ["x"])
+    monkeypatch.setattr(A, "_tiles", lambda raw, **k: ["x"])
     monkeypatch.setattr(A, "_shrink", lambda raw, mime: (b"x", mime))
     res = ag._photo_model(b"img", "image/png", "", {})
     assert res["blueprint"]["operations"][0]["depth_mm"] == 8

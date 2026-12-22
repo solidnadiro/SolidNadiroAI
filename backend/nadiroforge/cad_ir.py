@@ -7,10 +7,14 @@ Uzatma düzlem normali (+Z, +Y, +X) yönünde. drawing_csg kendi çerçevesini k
 """
 from __future__ import annotations
 
+import copy
+import json
 import math
 from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, Field, field_validator
+
+from . import drawing_csg
 
 TOL = 0.05  # mm, kontur kapanma toleransı
 P2 = tuple[float, float]
@@ -105,6 +109,7 @@ class RevolveSection(BaseModel):
     d: float = Field(gt=0)
     z0: float
     z1: float
+    d2: float | None = Field(default=None, ge=0)  # konik bölüm: z1'deki çap (d: z0'daki çap); 0 = sivri uç
 
 
 class Revolve(BaseModel):
@@ -326,6 +331,15 @@ def _range(op, depth: float) -> tuple[float, float]:
     return (z0 - depth, z0) if op.reverse_dir else (z0, z0 + depth)
 
 
+def cone_sec(d: float, d2: float | None, z0: float, z1: float) -> dict:
+    """Bölümü z0 < z1 olacak biçimde yazar; konikse uç çapları da yer değiştirir."""
+    if d2 is not None:
+        d2 = max(d2, 0.02)  # sivri uç: profil eksene değince bozulmasın
+    if d2 is None or abs(d2 - d) < 1e-9:
+        return {"d": d, "z0": min(z0, z1), "z1": max(z0, z1)}
+    return {"d": d, "d2": d2, "z0": z0, "z1": z1} if z0 <= z1 else {"d": d2, "d2": d, "z0": z1, "z1": z0}
+
+
 # ----------------------------------------------------------------------------- ön kontrol + çeviri
 def compile_blueprint(bp: CADBlueprint) -> tuple[dict, list[dict], list[str], list[str]]:
     """-> (drawing_csg spec, post_ops, hatalar, uyarılar). Hata varsa SolidWorks'e GİDİLMEZ."""
@@ -383,15 +397,14 @@ def compile_blueprint(bp: CADBlueprint) -> tuple[dict, list[dict], list[str], li
             feats.append({"op": "prism", "mode": "cut" if isinstance(op, SketchExtrudeCut) else "add",
                           "axis": cax, "z0": round(a, 4), "z1": round(b, 4), "loops": _map_loops(loops, su, sv)})
         elif isinstance(op, Revolve):
-            secs = [{"d": s.d, "z0": min(s.z0, s.z1), "z1": max(s.z0, s.z1)} for s in op.sections]
+            secs = [cone_sec(s.d, s.d2, s.z0, s.z1) for s in op.sections]
             cax, sg = {"x": ("x", 1), "y": ("z", 1), "z": ("y", -1)}[op.axis]
-            csecs = [{"d": s["d"], "z0": min(sg * s["z0"], sg * s["z1"]), "z1": max(sg * s["z0"], sg * s["z1"])}
-                     for s in secs]
+            csecs = [cone_sec(s["d"], s.get("d2"), sg * s["z0"], sg * s["z1"]) for s in secs]
             if any(s["z1"] - s["z0"] <= 0 for s in secs):
                 errs.append(f"{tag}: sıfır boylu bölüm")
             if op.op == "RevolveBoss":
                 feats.append({"op": "revolve", "axis": cax, "outer": csecs, "inner": []})
-                r = max(s["d"] for s in secs) / 2
+                r = max(max(s["d"], s.get("d2") or 0) for s in secs) / 2
                 w = "xyz".index(op.axis)
                 lo, hi = [-r] * 3, [r] * 3
                 lo[w], hi[w] = min(s["z0"] for s in secs), max(s["z1"] for s in secs)
@@ -412,6 +425,13 @@ def compile_blueprint(bp: CADBlueprint) -> tuple[dict, list[dict], list[str], li
                     isinstance(o, SheetMetalBaseFlange) for o in bp.operations[:i - 1]):
                 errs.append(f"{tag}: önce gövde gerekli")
             post.append(op.model_dump())
+    for f in feats:  # delik dış yüzeye değiyorsa SolidWorks döndüremez: kurmadan önce söyle
+        if f["op"] == "revolve" and f["inner"]:
+            sg = -1 if f["axis"] == "y" else 1
+            for a, b, do, di in drawing_csg.wall_problems(f["outer"], f["inner"])[:3]:
+                a, b = sorted((sg * a + 0.0, sg * b + 0.0))
+                errs.append(f"RevolveCut: z {a:g}..{b:g} arasında iç çap {di:g} dış çap {do:g}'ten küçük olmalı (et kalınlığı "
+                            "kalmıyor). Bir ölçü ya dış kademenin ya deliğin çapıdır: delik çapıysa dış gövdede kademe olarak kullanma")
     if bp.bounding_box_mm and box is not None:
         want = [bp.bounding_box_mm.get(k) for k in "xyz"]
         got = [b - a for a, b in zip(*box)]
@@ -421,10 +441,32 @@ def compile_blueprint(bp: CADBlueprint) -> tuple[dict, list[dict], list[str], li
     return {"features": feats}, post, errs, warns
 
 
+_UV = {"Front": (0, 1), "Top": (0, 2), "Right": (2, 1)}
+
+
+def _flat_points(data: dict) -> dict:
+    """Eskiz noktası (x, y, z) olarak yazılmışsa düzlemin (u, v) çiftine indirir."""
+    data = copy.deepcopy(data)
+    for op in data.get("operations") or []:
+        if not isinstance(op, dict):
+            continue
+        n = (op.get("face") or {}).get("normal") if isinstance(op.get("face"), dict) else None
+        plane = op.get("plane") or "Front"
+        if isinstance(n, list) and len(n) == 3 and all(isinstance(c, (int, float)) for c in n):
+            plane = ("Right", "Top", "Front")[max(range(3), key=lambda i: abs(n[i]))]
+        uv = _UV.get(plane) if isinstance(plane, str) else None
+        for e in op.get("entities") or []:
+            if uv and isinstance(e, dict):
+                for k, v in e.items():
+                    if isinstance(v, list) and len(v) == 3:
+                        e[k] = [v[uv[0]], v[uv[1]]]
+    return data
+
+
 def parse(data: dict | str) -> CADBlueprint:
     if isinstance(data, str):
-        return CADBlueprint.model_validate_json(data)
-    return CADBlueprint.model_validate(data)
+        data = json.loads(data)
+    return CADBlueprint.model_validate(_flat_points(data) if isinstance(data, dict) else data)
 
 
 def schema_hint() -> str:
@@ -438,4 +480,7 @@ def schema_hint() -> str:
             'rect(corner1,corner2 | center,width,height) slot(center1,center2,width). Düzlemler: Front(X,Y) Top(X,Z) '
             'Right(Z,Y), koordinatlar SolidWorks dünyası (Y yukarı). Kesim yüzü: "face":{"normal":[0,1,0],"point":[0,20,0]},"depth_mm":5. '
             'edge_selector: all|top|bottom|vertical|horizontal ya da {"box":[[x0,y0,z0],[x1,y1,z1]]} ya da '
-            '{"axis":"y","at":20}. Döner: {"op":"RevolveBoss","axis":"z","sections":[{"d":40,"z0":0,"z1":30}]}.')
+            '{"axis":"y","at":20}. Döner: {"op":"RevolveBoss","axis":"z","sections":[{"d":40,"z0":0,"z1":30},'
+            '{"d":40,"d2":25,"z0":30,"z1":50}]} (d2: konik bölümün z1 ucundaki çap). '
+            'Eksendeki delik, kademeli ya da konik iç boşluk: {"op":"RevolveCut","axis":"z","sections":[...]} (aynı eksen, '
+            'aynı z değerleri). Pah: {"op":"Chamfer","distance_mm":1,"edge_selector":"top"}.')

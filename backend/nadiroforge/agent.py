@@ -587,7 +587,20 @@ class Agent:
     def run_photo(self, image_bytes: bytes, mime: str = "image/png", hint: str = "", overrides: dict | None = None) -> dict:
         """overrides: Resim sekmesinde kullanıcının düzelttikleri: views [{box, label}], skip [{text, x, y}],
         vars {"a": 25.0, ...} (kurulumdan sonra SolidWorks global değişkeni olur, eşit ölçüler bağlanır)."""
-        ov = overrides or {}
+        ov = dict(overrides or {})
+        unit = str(ov.get("units") or "")
+        if unit not in ("mm", "inch"):  # sohbetten gelen resim: birimi antetten bul
+            try:
+                img, _ = drawing_pipeline.upscale(drawing_pipeline._load(image_bytes))
+                unit = drawing_pipeline.detect_units(drawing_pipeline.read_texts(img, angles=(0,)))
+            except Exception as e:  # noqa: BLE001
+                log.warning("birim: %s", e)
+                unit = "mm"
+        ov["units"] = unit
+        drawing_pipeline.UNIT.set(unit)  # bu iş parçacığında okunan ölçüler mm'ye çevrilir
+        if unit == "inch":
+            self.emit({"type": "log", "text": "📏 Resim inç: ölçüler mm'ye çevrilerek kurulacak."})
+            ov["vars"] = {k: round(float(v) * drawing_pipeline.INCH, 4) for k, v in (ov.get("vars") or {}).items()}
         self._photo_vars = {str(k): float(v) for k, v in (ov.get("vars") or {}).items()
                             if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,30}", str(k))}
         if ov.get("views") or ov.get("skip") or ov.get("add"):
@@ -613,6 +626,7 @@ class Agent:
         finally:
             BRIDGE.dim_profiles = False
             drawing_pipeline.clear_overrides()
+            drawing_pipeline.UNIT.set("mm")
 
     # ------------------------------------------------------------------ resmi model okur (v3.0.2)
     def _photo_model(self, raw: bytes, mime: str, hint: str, ov: dict) -> dict | None:
@@ -629,13 +643,18 @@ class Agent:
             except Exception as e:  # noqa: BLE001
                 log.warning("önizleme: %s", e)
                 pv = None
-            ground = drawing_model.grounding(pv, ov.get("skip"), getattr(self, "_photo_vars", None), hint)
+            skip = [{**s, "text": drawing_pipeline.to_mm(str(s.get("text")))} for s in ov.get("skip") or []]
+            ground = drawing_model.grounding(pv, skip, getattr(self, "_photo_vars", None), hint,
+                                             inch=ov.get("units") == "inch")
             self._photo_ground = ground
-            dims = drawing_model.dims_of(pv, ov.get("skip"))
+            dims = drawing_model.dims_of(pv, skip)
             small, _ = _shrink(raw, mime)
-            imgs = _tiles(raw) or [base64.b64encode(small).decode()]
+            # kullanıcı kutuları düzenlediyse yalnız o görünüşler yakınlaştırılır (sayfadaki öteki parçalar karışmasın)
+            boxes = [v["box"] for v in (pv or {}).get("views") or []] if ov.get("views") else None
+            imgs = _tiles(raw, boxes=boxes) or [base64.b64encode(small).decode()]
             self._photo_ctx = {"b64": base64.b64encode(small).decode(), "hint": hint}
-            note = ("\n(Resim 1 sayfanın tamamı; sonrakiler küçük yazılar için yakınlaştırılmış çeyrekler: sol üst, "
+            note = (f"\n(Resim 1 sayfanın tamamı; sonrakiler sırayla Görünüş 1..{len(imgs) - 1} kutularının yakınlaştırılmışı.)"
+                    if boxes and len(imgs) > 1 else "\n(Resim 1 sayfanın tamamı; sonrakiler küçük yazılar için yakınlaştırılmış çeyrekler: sol üst, "
                     "sağ üst, sol alt, sağ alt.)" if len(imgs) > 1 else "")
             self.emit({"type": "log", "text": "🧠 Model resmi okuyor ve özellik listesini yazıyor..."})
             text = self._vision(imgs, drawing_model.prompt(ground + note, hint), 7000)
@@ -1255,8 +1274,8 @@ def free_commit_gb() -> float:
         return 99.0
 
 
-def _tiles(data: bytes, side: int = 1400) -> list[str]:
-    """Bütün sayfa + büyük resimlerde 4 örtüşen çeyrek (küçük ölçü yazıları okunsun); base64 PNG listesi."""
+def _tiles(data: bytes, side: int = 1400, boxes: list | None = None) -> list[str]:
+    """boxes verilirse bütün sayfa + her kutunun kırpıntısı (en çok 6). Verilmezse bütün sayfa + büyük resimlerde 4 örtüşen çeyrek (küçük ölçü yazıları okunsun); base64 PNG listesi."""
     try:
         import io
         from PIL import Image
@@ -1276,6 +1295,12 @@ def _tiles(data: bytes, side: int = 1400) -> list[str]:
         return base64.b64encode(b.getvalue()).decode()
     out = [enc(im)]
     W, H = im.size
+    if boxes:
+        for b in boxes[:6]:
+            x0, y0, x1, y1 = max(0, int(b[0])), max(0, int(b[1])), min(W, int(b[2])), min(H, int(b[3]))
+            if x1 - x0 > 8 and y1 - y0 > 8:
+                out.append(enc(im.crop((x0, y0, x1, y1))))
+        return out
     if max(W, H) > 1600:
         ox, oy = int(W * 0.05), int(H * 0.05)
         for y in (0, 1):

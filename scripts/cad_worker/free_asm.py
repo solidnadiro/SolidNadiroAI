@@ -47,6 +47,34 @@ def check_source(src: str) -> None:
             raise ValueError("Kod dosya yazmamalı; dışa aktarımı program yapar (" + node.attr + ")")
 
 
+def ipucu(e: Exception) -> str:
+    """Yardımcı kütüphane yanlış kullanıldıysa doğru yazımı söyler (model aynı hatayı tekrarlamasın)."""
+    import inspect
+    msg = str(e)
+    pub = {n: f for n, f in vars(nf).items() if inspect.isfunction(f) and not n.startswith("_")}
+    met = {n: f for n, f in vars(nf.Montaj).items() if inspect.isfunction(f) and not n.startswith("_")}
+
+    def yaz(n, f, on):
+        return on + n + str(inspect.signature(f)).replace("(self, ", "(").replace("(self)", "()")
+    if isinstance(e, TypeError) or isinstance(e, ValueError):
+        for n, f in met.items():
+            if f"{n}()" in msg:
+                return "Doğru yazım: " + yaz(n, f, "montaj.")
+        for n, f in pub.items():
+            if f"{n}()" in msg:
+                return "Doğru yazım: " + yaz(n, f, "nf.")
+        if "'Montaj' object is not" in msg:
+            return "montaj bir sözlük/liste değildir; başka alt montajın parçasına erişme, konumu P ölçülerinden hesapla"
+    if isinstance(e, AttributeError):
+        if "'Montaj'" in msg:
+            return "Montaj'ın yalnız şu işlevleri var: " + "; ".join(yaz(n, f, "montaj.") for n, f in met.items())
+        if "nf_cad" in msg:
+            return "nf_cad işlevleri: " + ", ".join(sorted(pub)) + ". Olmayanı cadquery ile kendin yaz"
+        if "'Location'" in msg:
+            return "nf.konum yalnız konum (cq.Location) döndürür; geometri için cq.Workplane kullan"
+    return ""
+
+
 def euler(loc):
     """cq.Location -> [x, y, z, rx, ry, rz] (R = Rz*Ry*Rx, derece)."""
     t = loc.wrapped.Transformation()
@@ -72,8 +100,29 @@ try:
 
     if len(sys.argv) > 4 and Path(sys.argv[4]).is_dir():
         nf.COTS_DIR = sys.argv[4]
+    atlanan: list[str] = []
+
+    def hosgor(ad):
+        """Süs radyüsü/pahı uygulanamazsa program düşmesin: atlanır ve uyarı olur (yoksa bir model turuna mal oluyordu)."""
+        asil = getattr(cq.Workplane, ad)
+
+        def f(self, *a, **k):
+            try:
+                return asil(self, *a, **k)
+            except TypeError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                fr = sys._getframe(1)
+                if fr.f_globals.get("__name__") != "__nf_model__":  # nf kütüphanesi kendi denemesini yapar
+                    raise
+                atlanan.append(f"satır {fr.f_lineno}: {ad} uygulanamadı, atlandı ({str(e)[:80]})")
+                return self.newObject([self.findSolid()])
+        setattr(cq.Workplane, ad, f)
+    hosgor("fillet")
+    hosgor("chamfer")
     src = code_path.read_text(encoding="utf-8")
     check_source(src)
+    nf.Montaj.kaynak = src
     ns = {"cq": cq, "nf": nf, "math": math, "__name__": "__nf_model__"}
     t0 = time.time()
     exec(compile(src, "model.py", "exec"), ns)
@@ -99,6 +148,8 @@ try:
             if obj is None:
                 raise ValueError("Kod bir montaj bırakmadı: sonunda `montaj = nf.Montaj(...)` ile parçaları ekleyin")
             m.ekle("parca", obj)
+    if getattr(m, "kp", None):  # bağlantıyla kurulan montaj: konumu, deliği, vidayı program hesaplar
+        m.yerlestir()
     if not m.parcalar:
         raise ValueError("Montajda parça yok")
 
@@ -117,6 +168,8 @@ try:
     pdir = out_dir / "parcalar"
     pdir.mkdir(parents=True, exist_ok=True)
     parts, inst, crit, warn = [], [], [], []
+    kur = [{"kim": k, "msg": s} for k, s in getattr(m, "sorunlar", [])]
+    crit += [f"{x['kim']}: {x['msg']}" for x in kur]
     used_names = set()
     for ad in m.sira:
         p = m.parcalar[ad]
@@ -168,6 +221,11 @@ try:
     n = len(inst)
     links = {i: set() for i in range(n)}
     clashes = []
+    kesisim, kur_modu = [], bool(getattr(m, "kp", None))
+    donel = {k for k, q in getattr(m, "kp", {}).items() if q["eksen"]}
+
+    def esik(a, b):  # dönen parçanın bağlı olmadığı parçaya az da olsa sürtmesi kritiktir
+        return 1.0 if {a["ad"], b["ad"]} & donel and frozenset((a["ad"], b["ad"])) not in m.kb_cift else CRIT
     for i in range(n):
         for j in range(i + 1, n):
             a, b = inst[i], inst[j]
@@ -202,6 +260,12 @@ try:
                 v = 0.0
             if v > 1e-3:
                 clashes.append((v, a, b))
+                if kur_modu and v > esik(a, b) and len(kesisim) < 12:  # çakışan bölge, iki parçanın kendi koordinatında
+                    ort = cq.Shape.cast(com.Shape())
+                    kesisim.append({"v": round(v, 1), **{k: {
+                        "ad": q["ad"], "oran": v / max(q["vol"], 1e-6),
+                        "kutu": [round(x, 1) for e in (ort.moved(m.parcalar[q["ad"]]["konumlar"][q["i"]].inverse).BoundingBox(),)
+                                 for x in (e.xmin, e.ymin, e.zmin, e.xmax, e.ymax, e.zmax)]} for k, q in (("a", a), ("b", b))}})
                 links[i].add(j)
                 links[j].add(i)
                 continue
@@ -216,7 +280,7 @@ try:
     clashes.sort(key=lambda c: -c[0])
     for v, a, b in clashes[:40]:
         lab = f"{a['ad']}#{a['i'] + 1} ↔ {b['ad']}#{b['i'] + 1}: {v:.1f} mm³ iç içe"
-        (crit if v > CRIT else warn).append(lab)
+        (crit if v > esik(a, b) else warn).append(lab)
 
     # ---- bağlantı grafiği: havada kalan parçalar
     seen, comps = set(), []
@@ -261,11 +325,22 @@ try:
     for it in inst:
         allbb = it["bb"] if allbb is None else allbb.add(it["bb"])
     out = {"ok": True, "assembly_step": str(asm_step), "name": m.ad, "parts": parts,
-           "instances": len(inst), "critical": crit, "warnings": warn, "floating": floating[:40],
+           "instances": len(inst), "critical": crit, "warnings": warn + atlanan[:10] + getattr(m, "notlar", []), "floating": floating[:40], "kur": kur, "kesisim": kesisim, "oneri": getattr(m, "oneri", []),
            "size_mm": [round(allbb.xlen, 1), round(allbb.ylen, 1), round(allbb.zlen, 1)] if allbb else [0, 0, 0],
            "seconds": round(time.time() - t0, 1)}
 except Exception as e:  # noqa: BLE001
     tb = traceback.format_exc().strip().splitlines()
     line = next((ln for ln in reversed(tb) if 'File "model.py"' in ln), "")
-    out = {"ok": False, "error": f"{type(e).__name__}: {e}", "trace": "\n".join(tb[-5:]), "line": line.strip()}
+    no = re.search(r"line (\d+)", line) or re.search(r"line (\d+)", str(e))
+    kaynak = ""
+    try:  # hatalı satırın kendisi: model numaradan bulmak zorunda kalmasın
+        kaynak = src.splitlines()[int(no.group(1)) - 1].strip() if no else ""
+    except (NameError, IndexError):
+        pass
+    try:
+        tip = ipucu(e)
+    except Exception:  # noqa: BLE001
+        tip = ""
+    out = {"ok": False, "error": f"{type(e).__name__}: {e}", "trace": "\n".join(tb[-5:]), "line": line.strip(),
+           "source": kaynak, "hint": tip}
 print("@@JSON" + json.dumps(out, ensure_ascii=False))
